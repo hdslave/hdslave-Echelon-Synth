@@ -4,6 +4,11 @@
 
 #include <clap/clap.h>
 
+#include "../src/melodee_screen.h"
+
+#include <clap/ext/remote-controls.h>
+#include <sixteen/screen.h>
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -99,15 +104,53 @@ struct Library
 struct Host
 {
     clap_host clap {};
-    int callbacks = 0, processes = 0, rescans = 0;
+    int callbacks = 0, processes = 0, rescans = 0, flushes = 0, redraws = 0, runs = 0;
+    // hdslaveOS 0.11's screen host (melodee.screen-host/2) when `offerKeys`: the printed buttons the page takes. Without
+    // `offerMelodee` neither Melodee host is offered; with `offerSample`, the sample SDK's sample.screen-host/1 (host 2's
+    // table under its own name).
+    bool offerKeys = true, offerMelodee = true, offerSample = false;
+    uint32_t keys = 0;
+    int keyCalls = 0;
+    // hdslaveOS's screen host (melodee.screen-host/1): counts the redraws asked for, and those that also run a block.
+    melodee_screen_host_t screen { [] (const void* h, uint32_t flags) {
+        auto* self = static_cast<Host*> (static_cast<const clap_host*> (h)->host_data);
+        ++self->redraws;
+        if ((flags & MELODEE_SCREEN_RUN) != 0)
+            ++self->runs;
+    } };
+    // DriftOS's side of the SP-16 page when `offerSixteen`: org.sixteen.screen-host/2's redraw requests,
+    // clap.remote-controls' changed() and suggest_page(), clap.state's mark_dirty().
+    bool offerSixteen = true;
+    int redraws16 = 0, remoteChanges = 0, suggests = 0, dirties = 0;
+    uint32_t suggested = 0xffffffffu;
+    sixteen_host_screen_t screen16 { sizeof (sixteen_host_screen_t), SIXTEEN_SCREEN_VERSION, [] (const void* h) {
+                                        ++static_cast<Host*> (static_cast<const clap_host*> (h)->host_data)->redraws16;
+                                    } };
+    clap_host_remote_controls remote { [] (const clap_host* h) { ++static_cast<Host*> (h->host_data)->remoteChanges; },
+                                       [] (const clap_host* h, clap_id page) {
+                                           auto* self = static_cast<Host*> (h->host_data);
+                                           self->suggested = page, ++self->suggests;
+                                       } };
+    clap_host_state hostState { [] (const clap_host* h) { ++static_cast<Host*> (h->host_data)->dirties; } };
     std::function<void (int)> loadPoint;
     struct Hook { void (*point) (const clap_host*, int); } hook { [] (const clap_host* h, int step) {
         auto* self = static_cast<Host*> (h->host_data);
         if (self->loadPoint)
             self->loadPoint (step);
     } };
+    melodee_screen_host_2_t screen2 { [] (const void* h, uint32_t flags) {
+                                         auto* self = static_cast<Host*> (static_cast<const clap_host*> (h)->host_data);
+                                         ++self->redraws;
+                                         if ((flags & MELODEE_SCREEN_RUN) != 0)
+                                             ++self->runs;
+                                     },
+                                      [] (const void* h, uint32_t keys) {
+                                          auto* self = static_cast<Host*> (static_cast<const clap_host*> (h)->host_data);
+                                          self->keys = keys, ++self->keyCalls;
+                                      } };
     clap_host_params params { [] (const clap_host* h, clap_param_rescan_flags) { ++static_cast<Host*> (h->host_data)->rescans; },
-                              [] (const clap_host*, clap_id, clap_param_clear_flags) {}, [] (const clap_host*) {} };
+                              [] (const clap_host*, clap_id, clap_param_clear_flags) {},
+                              [] (const clap_host* h) { ++static_cast<Host*> (h->host_data)->flushes; } };
     Host()
     {
         clap = { CLAP_VERSION, this, "echelon-tests", "", "", "1",
@@ -117,6 +160,18 @@ struct Host
                          return &self->hook;
                      if (std::strcmp (id, CLAP_EXT_PARAMS) == 0)
                          return &self->params;
+                     if (std::strcmp (id, MELODEE_SCREEN_CLAP_HOST) == 0 && self->offerMelodee)
+                         return &self->screen;
+                     if (std::strcmp (id, MELODEE_SCREEN_CLAP_HOST_2) == 0 && self->offerKeys && self->offerMelodee)
+                         return &self->screen2;
+                     if (std::strcmp (id, "sample.screen-host/1") == 0 && self->offerSample)
+                         return &self->screen2;
+                     if (std::strcmp (id, SIXTEEN_EXT_SCREEN_HOST) == 0 && self->offerSixteen)
+                         return &self->screen16;
+                     if (std::strcmp (id, CLAP_EXT_REMOTE_CONTROLS) == 0)
+                         return &self->remote;
+                     if (std::strcmp (id, CLAP_EXT_STATE) == 0)
+                         return &self->hostState;
                      return nullptr;
                  },
                  [] (const clap_host*) {}, [] (const clap_host* h) { ++static_cast<Host*> (h->host_data)->processes; },
@@ -144,6 +199,46 @@ struct Instance
     double rate = 48000.0, bpm = 120.0;
     uint64_t framesDone = 0;
     bool active = false;
+    std::vector<std::pair<clap_id, double>> told; // the values the plug-in sent the host, in order
+    // Everything about parameters the plug-in sent, in order: values and gestures (type, id, value). `refuse` makes the
+    // output queue refuse that many events first.
+    struct Sent
+    {
+        uint16_t type;
+        clap_id id;
+        double value;
+    };
+    std::vector<Sent> sent;
+    int refuse = 0;
+    clap_output_events outputEvents()
+    {
+        return { this, [] (const clap_output_events* o, const clap_event_header* e) {
+                    auto* self = static_cast<Instance*> (o->ctx);
+                    if (e->space_id != CLAP_CORE_EVENT_SPACE_ID)
+                        return true;
+                    if (self->refuse > 0)
+                    {
+                        --self->refuse;
+                        return false;
+                    }
+                    if (e->type == CLAP_EVENT_PARAM_VALUE)
+                    {
+                        const auto* v = reinterpret_cast<const clap_event_param_value*> (e);
+                        self->told.push_back ({ v->param_id, v->value });
+                        self->sent.push_back ({ e->type, v->param_id, v->value });
+                    }
+                    else if (e->type == CLAP_EVENT_PARAM_GESTURE_BEGIN || e->type == CLAP_EVENT_PARAM_GESTURE_END)
+                        self->sent.push_back ({ e->type, reinterpret_cast<const clap_event_param_gesture*> (e)->param_id, 0.0 });
+                    return true;
+                } };
+    }
+    // A flush with nothing in it: what the plug-in has to tell goes out.
+    void flush()
+    {
+        clap_input_events none { nullptr, [] (const clap_input_events*) { return 0u; }, [] (const clap_input_events*, uint32_t) -> const clap_event_header* { return nullptr; } };
+        const clap_output_events out = outputEvents();
+        params->flush (plugin, &none, &out);
+    }
 
     Instance (const Library& library, const clap_host* host)
     {
@@ -282,7 +377,7 @@ struct Instance
             struct In { std::vector<const clap_event_header*>* o; } in { &order };
             clap_input_events input { &in, [] (const clap_input_events* e) { return (uint32_t) static_cast<In*> (e->ctx)->o->size(); },
                                       [] (const clap_input_events* e, uint32_t i) { return (*static_cast<In*> (e->ctx)->o)[i]; } };
-            clap_output_events output { nullptr, [] (const clap_output_events*, const clap_event_header*) { return true; } };
+            clap_output_events output = outputEvents();
             const Place place = transport ? transport (framesDone, rate, bpm) : Place { false, 0.0 };
             clap_event_transport t {};
             t.header = { sizeof (t), 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_TRANSPORT, 0 };

@@ -12,7 +12,7 @@
 #include <strings.h>
 
 #ifndef ECHELON_VERSION
-#define ECHELON_VERSION "0.3.0"
+#define ECHELON_VERSION "0.4.0"
 #endif
 
 namespace echelon
@@ -190,6 +190,9 @@ struct TextContext
 // Spread on the six inharmonic models (all but Organ and Strings) is one interval between neighbouring slots, from
 // unison to this many semitones at full (L1, 2026-12-09); on Organ and Strings it opens into the harmonics.
 constexpr float spreadIntervalSemitones = 12.0f;
+// Spread's first part on Organ and Strings, up to spreadBeatEnd of the knob, opens unison into a beating zone of
+// +-30 cents; the rest moves on into the harmonics (the page's RATIOS scope says which).
+constexpr float spreadBeatEnd = 0.15f, spreadBeatCents = 30.0f;
 inline bool spreadIsInterval (int model) { return model != (int) Model::organ && model != (int) Model::strings; }
 inline const char* characterFunction (int model)
 {

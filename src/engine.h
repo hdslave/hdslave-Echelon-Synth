@@ -37,9 +37,6 @@ constexpr float slotAttackSeconds = 0.002f, stealSeconds = 0.003f;
 // -14.4 dBFS) untrimmed; Chiptune came 4.25 dB over their mean (-13.35) and Grain 5.65 dB under, and are trimmed to it.
 constexpr float stringsTrim = 1.0f, droneTrim = 1.0f, chiptuneTrim = 0.6131f, grainTrim = 1.9165f;
 inline constexpr float harmonicRatio[slotCount] = { 1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f, 8.0f };
-// Spread's first part on Organ and Strings, up to spreadBeatEnd of the knob, opens unison into a beating zone of
-// +-30 cents; the rest moves on into the harmonics.
-constexpr float spreadBeatEnd = 0.15f, spreadBeatCents = 30.0f;
 // Each model's level into the mixer at Osc Level 100 %. Phase 1's four are left at 1: the models' levels follow
 // Character differently (README, "Levels"), so no single trim levels them; how they should is for the owner to choose
 // by ear. The four 0.3.0 adds are set by measurement to the four's mean level in a chord at Init (below).
@@ -225,6 +222,7 @@ public:
         if (key < 0 || key > 127)
             return;
         const float v = velocity > 1.0f ? 1.0f : velocity < 0.0f ? 0.0f : velocity;
+        ++triggerCount;
         if (sequenceMode())
             audition (key, v);
         else if (! chordMode())
@@ -360,6 +358,7 @@ public:
             playModeReport = true;
         }
         chordOn (Owner::plate, -1, -1, -1, plate, platePitch (plate), knob[ParamId::stepVelocity (plate)]);
+        ++triggerCount;
         controlDue = true;
     }
     void clearKeys()
@@ -399,6 +398,7 @@ public:
     {
         if (g == Gate::rest)
             return;
+        ++triggerCount;
         const bool voice = g == Gate::voice || g == Gate::both, perc = g == Gate::perc || g == Gate::both;
         if (voice && drone == DroneState::armed)
             latchDrone (-1, note, velocity, false); // in Drone a step's note latches as a played one does (no key to choke)
@@ -485,6 +485,22 @@ public:
         return n;
     }
     bool resting() const { return quietTicks >= quietTicksToRest && voiceIdle(); }
+    // For the pages (read on the audio thread; the glue publishes them): Character as the model plays it now (with its
+    // LFO and envelope routes), F1's cutoff in octaves over 20 Hz as last set (with Key Track, the envelope and the
+    // wheel), how many notes, steps and key latches have started, whether anything of the voice sounds, and which
+    // chord slots hold a note.
+    float characterShown() const { return character(); }
+    float f1OctavesShown() const { return f1Shown; }
+    uint32_t triggers() const { return triggerCount; }
+    bool voiceSounding() const { return ! voiceIdle(); }
+    uint32_t slotsHeld() const
+    {
+        uint32_t bits = 0;
+        for (int s = 0; s < slotCount; ++s)
+            if (slot[s].owner != Owner::none)
+                bits |= 1u << s;
+        return bits;
+    }
     float knobValue (uint32_t id) const { return id < ParamId::count ? knob[id] : 0.0f; }
     float sampleRate() const { return rate; }
     // How long a sound can ring once nothing plays: the release and the spring's decay.
@@ -554,6 +570,8 @@ private:
 
     // Knobs by id, and what follows from them.
     float knob[ParamId::count] {};
+    float f1Shown = 0.0f;       // for the pages: F1's cutoff as applyControl last set it
+    uint32_t triggerCount = 0;  // for the pages: notes, steps and key latches started
     float ratioOctaves[slotCount] {};
     float chordNorm[slotCount + 1] {};
     float rate = 48000.0f;
@@ -1635,6 +1653,7 @@ private:
         const float track = knob[ParamId::keyTrack] * (keyTrackNow - 60.0f) / 12.0f;
         const float o1 = knob[ParamId::f1Cutoff] * cutoffOctaves + track + knob[ParamId::envToF1] * envToF1Octaves * env + wheel;
         const float o2 = knob[ParamId::f2Cutoff] * cutoffOctaves + track + knob[ParamId::lfoToF2] * lfoToF2Octaves * lfo;
+        f1Shown = o1;
         f1.set (dsp::prewarp (cutoffFrom (o1), rate), f1.k);
         f2.set (dsp::prewarp (cutoffFrom (o2), rate), f2.k);
         f1.seed();

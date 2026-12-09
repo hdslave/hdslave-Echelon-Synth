@@ -1,9 +1,13 @@
 // Echelon's host tests: the built plug-in, loaded from its file and played as hdslaveOS plays it
 // (../Workflow/host-facts.md, "Tests every plug-in should have for these"), plus its own contract: parameters, state,
-// presets, feedback that dies away below the self-oscillation points and holds above them, and the sequencer as the
-// host's transport drives it (0.3.0).
-//   host PLUGIN.clap LOADHOOK.clap
+// presets, feedback that dies away below the self-oscillation points and holds above them, the sequencer as the
+// host's transport drives it (0.3.0), and the two pages (0.4.0): the MPC's, whose pictures go to FOLDER/screen-*.png,
+// and the SP-16's, to FOLDER/sp16-*.png.
+//   host PLUGIN.clap LOADHOOK.clap [FOLDER]
 #include "harness.h"
+#include "png.h"
+
+#include <sixteen/screen-v1.h>
 
 #include <cstdarg>
 #include <set>
@@ -654,7 +658,897 @@ void testTail()
     const auto* tail = static_cast<const clap_plugin_tail*> (p.plugin->get_extension (p.plugin, CLAP_EXT_TAIL));
     check (tail != nullptr && tail->get (p.plugin) > 48000, "a tail of over a second (%u)", tail != nullptr ? tail->get (p.plugin) : 0);
 }
+// The MPC's page (melodee.screen/1): it draws, answers the wheel, Push, Shift+Push and Minus / Plus, names K1-K3 on
+// every page, tells the host what it changes and plays what it presses; a partial repaint equals a whole one; at rest it
+// asks for no paint.
+void testScreen (const std::string& folder)
+{
+    testName = "screen";
+    Host host;
+    Instance a (library, &host.clap);
+    a.activate();
+    const auto* screen = static_cast<const melodee_screen_t*> (a.plugin->get_extension (a.plugin, MELODEE_SCREEN_CLAP));
+    check (screen != nullptr && a.plugin->get_extension (a.plugin, "sample.screen/1") == screen, "the page, under both names");
+    if (screen == nullptr)
+        return;
+    std::vector<uint32_t> pixels (320 * 218, 0), fresh (320 * 218, 0);
+    melodee_screen_frame_t frame {};
+    frame.pixels = pixels.data();
+    frame.width = 320, frame.height = 218, frame.stride = 320, frame.area = MELODEE_SCREEN_PAGE, frame.colour = 0x00ff8a3du;
+    for (int k = 0; k < 3; ++k)
+        frame.pots[k] = -1, frame.pots_live[k] = 1;
+    uint64_t now = 1000;
+    auto paint = [&] (bool whole = false) { frame.redraw_all = whole ? 1u : 0u, frame.time_ms = now; return screen->draw (a.plugin, &frame); };
+    auto shot = [&] (const char* name) {
+        paint (true);
+        if (! folder.empty())
+            writePng ((folder + "/screen-" + name + ".png").c_str(), pixels.data(), 320, 218, 320, 2);
+    };
+    auto in = [&] (uint32_t kind, int value = 0, bool shift = false) { melodee_screen_input_t e { kind, value, shift ? 1u : 0u }; return screen->input (a.plugin, &e); };
+    auto knobs = [&] () { std::vector<uint32_t> ids (3); screen->controls (a.plugin, ids.data()); return ids; };
+    auto block = [&] (uint64_t frames, bool playing = false) {
+        clearOut();
+        a.render (frames, 128, {}, L, R, playing ? Transport (songFromTop) : Transport (nullptr));
+        now += frames * 1000 / 48000;
+    };
+    // A partial repaint (on the last picture) equals a whole repaint into another buffer, pixel for pixel.
+    auto partialIsWhole = [&] (const char* when) {
+        paint();
+        std::fill (fresh.begin(), fresh.end(), 0x00123456u);
+        frame.pixels = fresh.data();
+        paint (true);
+        frame.pixels = pixels.data();
+        int differ = 0;
+        for (size_t i = 0; i < pixels.size(); ++i)
+            differ += (pixels[i] & 0xffffffu) != (fresh[i] & 0xffffffu);
+        check (differ == 0, "%s: a partial repaint equals a whole one (%d pixels differ)", when, differ);
+    };
+    // Values the host sets, in one block.
+    auto set = [&] (std::vector<std::pair<uint32_t, double>> values) {
+        std::vector<Event> e;
+        for (const auto& v : values)
+            e.push_back (param (a.framesDone, v.first, v.second));
+        clearOut();
+        a.render (128, 128, e, L, R, nullptr);
+        now += 3;
+    };
+    const uint32_t none = MELODEE_SCREEN_NO_CONTROL;
+    auto expect = [&] (std::vector<uint32_t> want, const char* where) { check (knobs() == want, "%s: K1-K3", where); };
+
+    // It draws, and asks for its next pose while it animates.
+    int before = host.redraws;
+    check (paint (true), "the first paint draws");
+    check (host.redraws > before, "it asks for its next pose while it animates");
+    partialIsWhole ("PLAY at rest");
+    shot ("play");
+    // K1-K3 on every page, Minus / Plus stopping at both ends.
+    expect ({ id::spread, id::character, id::f1Cutoff }, "PLAY");
+    check (! in (MELODEE_SCREEN_STEP, -1), "Minus stops at PLAY");
+    const std::vector<std::vector<uint32_t>> pages {
+        { id::step1Pitch, id::step1Gate, id::step1Gate + 1 }, { id::step1Pitch, id::character, id::f1Cutoff },
+        { id::playMode, id::model, id::tune }, { id::oscLevel, id::percLevel, id::mixerDrive }, { id::f1Mode, id::f1Cutoff, id::f1Resonance },
+        { id::envMode, id::attack, id::decayRelease }, { id::lfoShape, id::lfoRate, id::lfoSync }, { id::springMix, id::springReturn, none },
+        { id::seqRun, id::seqRate, id::clockDiv } };
+    const char* names[] = { "steps", "keys", "voice", "mix", "filter", "env", "mod", "spring", "seq" };
+    for (size_t i = 0; i < pages.size(); ++i)
+    {
+        check (in (MELODEE_SCREEN_STEP, 1), "Plus to %s", names[i]);
+        expect (pages[i], names[i]);
+        partialIsWhole (names[i]);
+        shot (names[i]);
+    }
+    check (! in (MELODEE_SCREEN_STEP, 1), "Plus stops at SEQ");
+    check (in (MELODEE_SCREEN_WHEEL, 8), "the SEQ cursor to Quantize");
+    expect ({ id::quantize, none, none }, "SEQ at Quantize (then Preview and Reset, buttons)");
+    paint();
+    // At rest: stopped and untouched for 4 s, it asks for no paint, and a paint of the same pose touches nothing. (A block
+    // first: the first after activation publishes the audio side's state, which asks for a paint of its own.)
+    block (128);
+    now += 4100;
+    paint();
+    before = host.redraws;
+    std::fill (fresh.begin(), fresh.end(), 0u);
+    const auto kept = pixels;
+    check (! paint() && pixels == kept, "at rest a paint draws nothing");
+    check (host.redraws == before, "at rest it asks for no paint (%d)", host.redraws - before);
+    // A value moved from outside (automation) asks for a paint, and the page shows it.
+    before = host.redraws;
+    clearOut();
+    a.render (128, 128, { param (a.framesDone, id::quantize, 3.0) }, L, R, nullptr);
+    check (host.redraws > before, "a value from the host asks for a paint");
+    check (paint(), "and the page shows it");
+
+    // SEQ's editing: Push edits, the wheel changes Quantize, the host is told at once and at the next block.
+    // Minus from SEQ's Quantize (its row 8): SPRING starts at its first row (it has 7: no row 8 to read past).
+    check (in (MELODEE_SCREEN_STEP, -1), "Minus to SPRING");
+    expect ({ id::springMix, id::springReturn, none }, "SPRING, entered from SEQ's last rows");
+    // While a value is edited, Minus / Plus take its coarse step, a sixteenth of its range.
+    {
+        const double mix = a.value ("Spring Mix");
+        check (in (MELODEE_SCREEN_PUSH) && in (MELODEE_SCREEN_STEP, 1), "Push edits Spring Mix, Plus steps it");
+        check (std::fabs (a.value ("Spring Mix") - (mix + 1.0 / 16.0)) < 1e-6, "a sixteenth up (%g to %g)", mix, a.value ("Spring Mix"));
+        check (in (MELODEE_SCREEN_PUSH), "Push ends the edit");
+        set ({ { id::springMix, mix } });
+    }
+    for (int i = 0; i < 6; ++i)
+        in (MELODEE_SCREEN_STEP, -1); // to KEYS
+    check (in (MELODEE_SCREEN_STEP, -1) && in (MELODEE_SCREEN_STEP, -1), "Minus back to PLAY");
+    expect ({ id::spread, id::character, id::f1Cutoff }, "PLAY again");
+
+    // PLAY: Push on MDL picks the next model and auditions C4.
+    const int rescansBefore = host.rescans, flushesBefore = host.flushes;
+    before = host.runs;
+    check (in (MELODEE_SCREEN_PUSH), "Push on MDL");
+    check (a.value ("Model") == 1.0, "the next model, Strings (%g)", a.value ("Model"));
+    check (host.rescans > rescansBefore && host.flushes > flushesBefore && host.runs > before, "the host is told and asked to run");
+    a.told.clear();
+    block (4800);
+    check (std::any_of (a.told.begin(), a.told.end(), [] (auto& v) { return v.first == id::model && v.second == 1.0; }), "the next block reports Model");
+    check (peakOf (L) > 0.01f, "the audition sounds (%g)", peakOf (L));
+    block (48000);
+    // ENV: AR to Drone latches the drone at once (D1), which every page shows; Shift+Push lets it go.
+    check (in (MELODEE_SCREEN_WHEEL, 2) && ! in (MELODEE_SCREEN_WHEEL, 1), "the wheel to ENV, stopping there");
+    check (in (MELODEE_SCREEN_PUSH), "Push on ENV");
+    check (a.value ("Env Mode") == 2.0, "Env Mode Drone (%g)", a.value ("Env Mode"));
+    paint(); // drawn before the block that latches it
+    block (128);
+    partialIsWhole ("the ENV chip, once the Drone latches");
+    block (48000);
+    check (peakOf (L, 24000) > 0.01f, "the drone holds (%g)", peakOf (L, 24000));
+    paint();
+    check (host.keys == MELODEE_SCREEN_KEY_ERASE, "a held Drone takes ERASE (%u)", host.keys);
+    check ((pixels[16 * 320 + 112 + 20] & 0xffffffu) == 0xff2e7eu, "the masthead's tag turns Plasma Crimson (DRONE!)");
+    shot ("play-drone");
+    frame.shift = 1;
+    shot ("play-shift");
+    frame.shift = 0;
+    check (in (MELODEE_SCREEN_PUSH, 0, true), "Shift+Push releases the drone");
+    block (48000 * 3);
+    check (peakOf (L, 48000 * 2) < 1e-3f, "and it dies away (%g)", peakOf (L, 48000 * 2));
+    paint();
+    check (host.keys == 0, "and gives ERASE back (%u)", host.keys);
+    check (! in (MELODEE_SCREEN_ERASE), "ERASE with nothing to remove does nothing");
+    check ((pixels[16 * 320 + 112 + 20] & 0xffffffu) == 0xd6ff1fu, "the tag is Acid Volt again");
+    // Shift+Push with no drone held pings the spring.
+    check (in (MELODEE_SCREEN_PUSH, 0, true), "Shift+Push pings");
+    block (9600);
+    check (peakOf (L) > 1e-3f, "the spring rings (%g)", peakOf (L));
+    block (48000 * 2);
+    set ({ { id::envMode, 1.0 }, { id::model, 0.0 } });
+
+    // STEPS: pick step 3, audition it; copy it, paste it to step 5, undo.
+    check (in (MELODEE_SCREEN_STEP, 1), "Plus to STEPS");
+    check (in (MELODEE_SCREEN_WHEEL, 2), "the wheel picks step 3");
+    expect ({ id::step1Pitch + 6, id::step1Gate + 6, id::step1Gate + 7 }, "STEPS, step 3");
+    check (in (MELODEE_SCREEN_PUSH), "Push auditions step 3");
+    block (4800);
+    check (peakOf (L) > 0.01f, "step 3 sounds (%g)", peakOf (L));
+    block (48000);
+    set ({ { id::step1Pitch + 6, -5.0 }, { id::step1Gate + 6, 3.0 }, { id::step1Gate + 7, 0.5 } });
+    check (in (MELODEE_SCREEN_PUSH, 0, true) && in (MELODEE_SCREEN_PUSH), "Shift+Push, Copy");
+    check (in (MELODEE_SCREEN_WHEEL, 2), "the wheel to step 5");
+    check (in (MELODEE_SCREEN_PUSH, 0, true), "Shift+Push opens the menu");
+    shot ("steps-menu");
+    check (in (MELODEE_SCREEN_PUSH), "Paste to Step 5");
+    check (a.value ("Step 5 Pitch") == -5.0 && a.value ("Step 5 Gate Type") == 3.0 && a.value ("Step 5 Velocity") == 0.5, "step 5 is step 3");
+    block (128);
+    check (in (MELODEE_SCREEN_PUSH, 0, true) && in (MELODEE_SCREEN_WHEEL, 1) && in (MELODEE_SCREEN_PUSH), "Undo Paste");
+    check (a.value ("Step 5 Pitch") == 7.0 && a.value ("Step 5 Gate Type") == 1.0 && std::fabs (a.value ("Step 5 Velocity") - 100.0 / 127.0) < 1e-6,
+           "step 5 as it was (%g %g %g)", a.value ("Step 5 Pitch"), a.value ("Step 5 Gate Type"), a.value ("Step 5 Velocity"));
+    // A held Drone: Shift+Push lets it go with the menu open too, and runs no menu row.
+    {
+        check (in (MELODEE_SCREEN_PUSH, 0, true), "Shift+Push opens the menu, on Paste");
+        set ({ { id::envMode, 2.0 } });
+        clearOut();
+        a.render (4800, 128, { on (a.framesDone, 48), off (a.framesDone + 2400, 48) }, L, R, nullptr);
+        now += 100;
+        paint();
+        check ((pixels[16 * 320 + 112 + 20] & 0xffffffu) == 0xff2e7eu, "a note latched the Drone");
+        check (in (MELODEE_SCREEN_PUSH, 0, true), "Shift+Push with the menu open");
+        block (128);
+        paint();
+        check ((pixels[16 * 320 + 112 + 20] & 0xffffffu) == 0xd6ff1fu, "lets go of the Drone");
+        check (a.value ("Step 5 Pitch") == 7.0, "and pastes nothing (%g)", a.value ("Step 5 Pitch"));
+        set ({ { id::envMode, 1.0 } });
+        block (48000 * 2);
+    }
+    partialIsWhole ("STEPS after the menu");
+    shot ("steps-pasted");
+
+    // KEYS: Push latches key 1, which switches Play Mode to Chord and tells the host; Shift+Push clears.
+    check (in (MELODEE_SCREEN_STEP, 1), "Plus to KEYS");
+    check (in (MELODEE_SCREEN_PUSH), "Push latches key 1");
+    a.told.clear();
+    const int callbacksBefore = host.callbacks;
+    block (4800);
+    check (a.value ("Play Mode") == 1.0, "Play Mode is Chord (%g)", a.value ("Play Mode"));
+    check (std::any_of (a.told.begin(), a.told.end(), [] (auto& v) { return v.first == id::playMode && v.second == 1.0; }), "and the host is told");
+    check (host.callbacks > callbacksBefore, "and asked to read the values again");
+    check (peakOf (L) > 0.01f, "key 1 sounds (%g)", peakOf (L));
+    check (in (MELODEE_SCREEN_WHEEL, 2) && in (MELODEE_SCREEN_PUSH), "and key 3");
+    block (9600);
+    paint();
+    shot ("keys-latched");
+    partialIsWhole ("KEYS latched");
+    check (host.keys == MELODEE_SCREEN_KEY_ERASE, "latched keys take ERASE on KEYS (%u)", host.keys);
+    check (in (MELODEE_SCREEN_PUSH, 0, true), "Shift+Push clears the keys");
+    block (48000 * 4);
+    check (peakOf (L, 48000 * 3) < 1e-3f, "nothing keeps sounding (%g)", peakOf (L, 48000 * 3));
+    paint();
+    check (host.keys == 0, "no keys, no ERASE (%u)", host.keys);
+    // ERASE clears them too (hdslaveOS keeps Shift+Push for Back).
+    check (in (MELODEE_SCREEN_WHEEL, -2) && in (MELODEE_SCREEN_PUSH), "key 1 again");
+    block (4800);
+    check (peakOf (L) > 0.01f, "key 1 sounds (%g)", peakOf (L));
+    paint();
+    check (in (MELODEE_SCREEN_ERASE), "ERASE clears the keys");
+    block (48000 * 4);
+    check (peakOf (L, 48000 * 3) < 1e-3f, "and nothing keeps sounding (%g)", peakOf (L, 48000 * 3));
+    paint();
+    check (host.keys == 0 && a.value ("Play Mode") == 1.0, "ERASE given back; Play Mode stays Chord");
+
+    // Playing: the page animates and the partial picture still equals the whole one.
+    set ({ { id::playMode, 2.0 }, { id::seqRun, 1.0 } });
+    for (int i = 0; i < 2; ++i)
+        in (MELODEE_SCREEN_STEP, -1);
+    frame.playing = 1;
+    for (int i = 0; i < 5; ++i)
+    {
+        block (6000, true);
+        before = host.redraws;
+        paint();
+        check (host.redraws > before, "playing, it asks for its next pose");
+        partialIsWhole ("PLAY while the sequence plays");
+    }
+    shot ("play-sequence");
+    // STEPS and SEQ while it plays: the playhead and the clock move, and the partial picture follows them.
+    in (MELODEE_SCREEN_STEP, 1);
+    for (int i = 0; i < 4; ++i)
+        block (6000, true), partialIsWhole ("STEPS while the sequence plays");
+    shot ("steps-playing");
+    for (int i = 0; i < 8; ++i)
+        in (MELODEE_SCREEN_STEP, 1);
+    for (int i = 0; i < 3; ++i)
+        block (6000, true), partialIsWhole ("SEQ while the sequence plays");
+    // MOD's scope follows the LFO itself (a note held: the LFO runs while a voice sounds), with the steps still and every
+    // route at zero, so nothing else on the page moves (Character, F1, the output's level).
+    set ({ { id::playMode, 0.0 }, { id::seqRun, 0.0 }, { id::lfoRate, 0.8 }, { id::lfoShape, 0.0 }, { id::lfoToCharacter, 0.0 }, { id::envToCharacter, 0.0 },
+           { id::envToF1, 0.0 }, { id::keyTrack, 0.0 }, { id::lfoToSpread, 0.0 }, { id::lfoToF2, 0.0 }, { id::lfoToPitch, 0.0 } });
+    in (MELODEE_SCREEN_STEP, -1), in (MELODEE_SCREEN_STEP, -1); // SEQ to MOD
+    clearOut();
+    a.render (128, 128, { on (a.framesDone, 60) }, L, R, songFromTop);
+    for (int i = 0; i < 3; ++i)
+        block (1700, true), partialIsWhole ("MOD while the LFO moves"); // not a whole number of the LFO's cycles
+    // PLAY, the note held and its surge over: the strands are drawn at the pose's time, so a paint between two poses
+    // equals a whole one.
+    for (int i = 0; i < 7; ++i)
+        in (MELODEE_SCREEN_STEP, -1);
+    block (24000, true);
+    for (int i = 0; i < 3; ++i)
+    {
+        block (2400, true);
+        partialIsWhole ("PLAY, a note held");
+        now += 15; // within the same 40 ms pose, mostly
+        partialIsWhole ("PLAY between two poses");
+    }
+    clearOut();
+    a.render (128, 128, { off (a.framesDone, 60) }, L, R, nullptr);
+    set ({ { id::playMode, 2.0 }, { id::seqRun, 1.0 } });
+    for (int i = 0; i < 9; ++i)
+        in (MELODEE_SCREEN_STEP, -1);
+    frame.pots[0] = 20, frame.pots_live[0] = 0;
+    shot ("play-pickup");
+    frame.playing = 0;
+
+    // A host with only melodee.screen-host/1 (hdslaveOS before 0.11): it still asks for paints, and the hints name
+    // Shift+Push.
+    Host older;
+    older.offerKeys = false;
+    Instance b (library, &older.clap);
+    b.activate();
+    frame.pixels = fresh.data();
+    frame.redraw_all = 1;
+    check (screen->draw (b.plugin, &frame) && older.redraws > 0 && older.keyCalls == 0, "the older host: paints asked for, no keys()");
+    frame.pixels = pixels.data();
+
+    // A host with only sample.screen-host/1 (the sample SDK's name for host 2's table): its keys() takes ERASE too.
+    Host sampleSdk;
+    sampleSdk.offerMelodee = false, sampleSdk.offerSample = true;
+    Instance c (library, &sampleSdk.clap);
+    c.activate();
+    clearOut();
+    c.render (128, 128, { param (0, id::envMode, 2.0) }, L, R, nullptr);
+    c.render (4800, 128, { on (c.framesDone, 48) }, L, R, nullptr);
+    frame.pixels = fresh.data();
+    frame.redraw_all = 1, frame.time_ms = now;
+    screen->draw (c.plugin, &frame);
+    frame.pixels = pixels.data();
+    check (sampleSdk.redraws > 0 && sampleSdk.keys == MELODEE_SCREEN_KEY_ERASE,
+           "sample.screen-host/1: paints asked for, and a held Drone takes ERASE through its keys() (%u)", sampleSdk.keys);
+}
+
+// Both pages: a Push or tap that cycles the model while a Drone is held sounds the Drone on the new model, where it
+// was; it plays no audition note (which would move it to C4). The same as the host setting the model.
+void testDroneAudition()
+{
+    testName = "drone audition";
+    for (int device = 0; device < 2; ++device)
+    {
+        std::vector<float> out[2];
+        for (int run = 0; run < 2; ++run)
+        {
+            Host host;
+            Instance a (library, &host.clap);
+            a.activate();
+            std::vector<float> l, r;
+            a.render (128, 128, { param (0, id::envMode, 2.0) }, l, r, nullptr);
+            a.render (24000, 128, { on (a.framesDone, 36), off (a.framesDone + 4800, 36) }, l, r, nullptr);
+            std::vector<uint32_t> pixels ((size_t) 800 * 285, 0);
+            if (run == 0 && device == 0)
+            {
+                const auto* screen = static_cast<const melodee_screen_t*> (a.plugin->get_extension (a.plugin, MELODEE_SCREEN_CLAP));
+                melodee_screen_frame_t frame {};
+                frame.pixels = pixels.data(), frame.width = 320, frame.height = 218, frame.stride = 320;
+                frame.area = MELODEE_SCREEN_PAGE, frame.time_ms = 1000, frame.redraw_all = 1;
+                screen->draw (a.plugin, &frame); // the page sees the Drone held
+                melodee_screen_input_t push { MELODEE_SCREEN_PUSH, 0, 0 };
+                screen->input (a.plugin, &push); // MDL: the next model
+            }
+            else if (run == 0)
+            {
+                const auto* ext = static_cast<const sixteen_plugin_screen_t*> (a.plugin->get_extension (a.plugin, SIXTEEN_EXT_SCREEN));
+                ext->on_open (a.plugin, 780, 285);
+                sixteen_screen_surface_t surface { sizeof (sixteen_screen_surface_t), SIXTEEN_SCREEN_VERSION, pixels.data(), 780, 285, 800, 1000, 0 };
+                sixteen_screen_rect_t dirty[SIXTEEN_SCREEN_MAX_DIRTY];
+                ext->render (a.plugin, &surface, true, dirty, SIXTEEN_SCREEN_MAX_DIRTY);
+                ext->touch (a.plugin, SIXTEEN_TOUCH_DOWN, 100, 64);
+                ext->touch (a.plugin, SIXTEEN_TOUCH_UP, 100, 64); // MODEL: the next model
+            }
+            std::vector<Event> e;
+            if (run == 1)
+                e.push_back (param (a.framesDone, id::model, 1.0));
+            a.render (48000, 128, e, out[run], r, nullptr);
+            check (a.value ("Model") == 1.0, "%s, run %d: the next model (%g)", device == 0 ? "MPC" : "SP-16", run, a.value ("Model"));
+        }
+        double diff = 0.0, sum = 0.0;
+        for (size_t i = 0; i < out[0].size() && i < out[1].size(); ++i)
+            diff += std::fabs (out[0][i] - out[1][i]), sum += std::fabs (out[1][i]);
+        check (sum > 1.0 && diff <= 1e-6 * sum, "%s: the held Drone plays the new model where it was, as if the host set it (difference %.3g of %.3g)",
+               device == 0 ? "MPC" : "SP-16", diff, sum);
+    }
+}
+
+// Both pages: Ping's pulse starts at the first paint after the press, also when the page had rested since its last.
+void testPingPulse()
+{
+    testName = "ping pulse";
+    for (int device = 0; device < 2; ++device)
+    {
+        std::vector<uint32_t> seen[2];
+        for (int run = 0; run < 2; ++run)
+        {
+            Host host;
+            Instance a (library, &host.clap);
+            a.activate();
+            std::vector<float> l, r;
+            a.render (128, 128, {}, l, r, nullptr);
+            std::vector<uint32_t> pixels ((size_t) 800 * 285, 0);
+            if (device == 0)
+            {
+                const auto* screen = static_cast<const melodee_screen_t*> (a.plugin->get_extension (a.plugin, MELODEE_SCREEN_CLAP));
+                melodee_screen_frame_t frame {};
+                frame.pixels = pixels.data(), frame.width = 320, frame.height = 218, frame.stride = 320, frame.area = MELODEE_SCREEN_PAGE;
+                auto paint = [&] (uint64_t t, bool whole) { frame.time_ms = t, frame.redraw_all = whole; screen->draw (a.plugin, &frame); };
+                paint (1000, true);
+                paint (20000, false), paint (20001, false); // at rest
+                // Shift+Push pings (no Drone held); the other run turns the wheel against PLAY's first chip (an input
+                // that changes nothing).
+                melodee_screen_input_t e { run == 0 ? (uint32_t) MELODEE_SCREEN_PUSH : (uint32_t) MELODEE_SCREEN_WHEEL, run == 0 ? 0 : -1, run == 0 ? 1u : 0u };
+                screen->input (a.plugin, &e);
+                for (uint64_t t = 30000; t <= 30200; t += 40)
+                    paint (t, false);
+                seen[run].assign (pixels.begin(), pixels.begin() + 320 * 218);
+            }
+            else
+            {
+                const auto* ext = static_cast<const sixteen_plugin_screen_t*> (a.plugin->get_extension (a.plugin, SIXTEEN_EXT_SCREEN));
+                ext->on_open (a.plugin, 780, 285);
+                sixteen_screen_surface_t surface { sizeof (sixteen_screen_surface_t), SIXTEEN_SCREEN_VERSION, pixels.data(), 780, 285, 800, 0, 0 };
+                sixteen_screen_rect_t dirty[SIXTEEN_SCREEN_MAX_DIRTY];
+                auto render = [&] (uint32_t t, bool whole) { surface.now_ms = t; ext->render (a.plugin, &surface, whole, dirty, SIXTEEN_SCREEN_MAX_DIRTY); };
+                render (1000, true);
+                render (20000, false), render (20001, false); // at rest
+                // PING, or the PERFORM tab it is already on (a tap that changes nothing).
+                const int x = run == 0 ? 552 + 30 : 232 + 30;
+                ext->touch (a.plugin, SIXTEEN_TOUCH_DOWN, x, 20);
+                ext->touch (a.plugin, SIXTEEN_TOUCH_UP, x, 20);
+                for (uint32_t t = 30000; t <= 30200; t += 40)
+                    render (t, false);
+                seen[run] = pixels;
+            }
+        }
+        int differ = 0;
+        for (size_t i = 0; i < seen[0].size(); ++i)
+            differ += seen[0][i] != seen[1][i];
+        check (differ > 0, "%s: a Ping after a rest draws its pulse (%d pixels from the same poses without it)", device == 0 ? "MPC" : "SP-16", differ);
+    }
+}
 } // namespace
+
+// The SP-16's page (org.sixteen.screen/2 and /1) as DriftOS hosts it: dirty rectangles that hold every changed pixel
+// and repaint to the same picture as a whole one, taps that act on release, the XY drag inside one pair of gestures,
+// every other edit inside its own, the encoders' pages following the tab and the selection, mark_dirty once an edit is
+// complete, and the queue waiting, in order, when the host refuses.
+void testSp16 (const std::string& folder)
+{
+    testName = "sp16";
+    Host host;
+    Instance a (library, &host.clap);
+    a.activate();
+    const auto* ext = static_cast<const sixteen_plugin_screen_t*> (a.plugin->get_extension (a.plugin, SIXTEEN_EXT_SCREEN));
+    const auto* v1 = static_cast<const sixteen_plugin_screen_v1_t*> (a.plugin->get_extension (a.plugin, SIXTEEN_EXT_SCREEN_V1));
+    const auto* remote = static_cast<const clap_plugin_remote_controls*> (a.plugin->get_extension (a.plugin, CLAP_EXT_REMOTE_CONTROLS));
+    check (ext != nullptr && ext->struct_size >= sizeof (sixteen_plugin_screen_t) && ext->version == SIXTEEN_SCREEN_VERSION
+               && ext->preferred_size && ext->on_open && ext->on_close && ext->render && ext->touch && ext->selector_turn
+               && ext->selector_push,
+           "org.sixteen.screen/2, every call");
+    check (v1 != nullptr && v1->render && v1->knobs, "org.sixteen.screen/1 beside it");
+    check (remote != nullptr && remote->count (a.plugin) == 11, "eleven encoder pages");
+    if (ext == nullptr || v1 == nullptr || remote == nullptr)
+        return;
+    {
+        Host mpc;
+        mpc.offerSixteen = false;
+        Instance b (library, &mpc.clap);
+        check (b.plugin->get_extension (b.plugin, CLAP_EXT_REMOTE_CONTROLS) == nullptr,
+               "no encoder pages without the SP-16's screen host: the MPC's Edit list keeps the modules");
+    }
+    {
+        Host idle;
+        Instance b (library, &idle.clap); // not activated: no process or flush may come to hear the values
+        ext->on_open (b.plugin, 780, 285);
+        ext->touch (b.plugin, SIXTEEN_TOUCH_DOWN, 100, 64);
+        ext->touch (b.plugin, SIXTEEN_TOUCH_UP, 100, 64);
+        check (idle.rescans > 0, "inactive, a page edit asks the host to rescan the values");
+        ext->on_close (b.plugin);
+    }
+    uint16_t pw = 0, ph = 0;
+    check (ext->preferred_size (a.plugin, &pw, &ph) && pw == 780 && ph == 285, "it asks for 780 x 285");
+
+    constexpr int W = 780, H = 285, S = 800; // a stride past the width: the gutter is never written
+    std::vector<uint32_t> pixels ((size_t) S * H, 0), fresh ((size_t) S * H, 0);
+    sixteen_screen_surface_t surface { sizeof (sixteen_screen_surface_t), SIXTEEN_SCREEN_VERSION, pixels.data(), W, H, S, 0, 0 };
+    sixteen_screen_rect_t dirty[SIXTEEN_SCREEN_MAX_DIRTY] {};
+    uint32_t now = 1000;
+    auto render = [&] (bool whole = false) {
+        surface.now_ms = now;
+        return ext->render (a.plugin, &surface, whole, dirty, SIXTEEN_SCREEN_MAX_DIRTY);
+    };
+    auto shot = [&] (const char* name) {
+        render (true);
+        if (! folder.empty())
+            writePng ((folder + "/sp16-" + name + ".png").c_str(), pixels.data(), W, H, S, 1);
+    };
+    auto touch = [&] (int phase, int x, int y) { return ext->touch (a.plugin, phase, x, y); };
+    auto tap = [&] (int x, int y) {
+        touch (SIXTEEN_TOUCH_DOWN, x, y);
+        const bool used = touch (SIXTEEN_TOUCH_UP, x, y);
+        now += 60;
+        return used;
+    };
+    auto block = [&] (uint64_t frames = 128, bool playing = false) {
+        clearOut();
+        a.render (frames, 128, {}, L, R, playing ? Transport (songFromTop) : Transport (nullptr));
+        now += (uint32_t) (frames * 1000 / 48000);
+    };
+    auto set = [&] (std::vector<std::pair<std::string, double>> values) {
+        std::vector<Event> e;
+        for (const auto& v : values)
+            e.push_back (param (a.framesDone, a.id (v.first), v.second));
+        clearOut();
+        a.render (128, 128, e, L, R, nullptr);
+        now += 3;
+    };
+    auto page = [&] (uint32_t index) {
+        clap_remote_controls_page_t p {};
+        p.page_id = 0xdead;
+        const bool ok = remote->get (a.plugin, index, &p);
+        if (! ok)
+            p.page_id = 0xdead;
+        return p;
+    };
+    auto inside = [&] (int x, int y, uint32_t n) {
+        for (uint32_t i = 0; i < n; ++i)
+            if (x >= dirty[i].x && y >= dirty[i].y && x < dirty[i].x + dirty[i].width && y < dirty[i].y + dirty[i].height)
+                return true;
+        return false;
+    };
+    // A partial repaint (on the kept picture) changes nothing outside its rectangles, and equals a whole repaint into
+    // another surface, pixel for pixel; the stride's gutter stays as the host left it.
+    auto partialIsWhole = [&] (const char* when) {
+        const std::vector<uint32_t> before = pixels;
+        const uint32_t n = render();
+        int outside = 0;
+        for (int y = 0; y < H; ++y)
+            for (int x = 0; x < W; ++x)
+                outside += pixels[(size_t) y * S + x] != before[(size_t) y * S + x] && ! inside (x, y, n);
+        check (n <= SIXTEEN_SCREEN_MAX_DIRTY && outside == 0, "%s: the rectangles (%u) hold every changed pixel (%d outside)", when, n, outside);
+        std::fill (fresh.begin(), fresh.end(), 0x00123456u);
+        surface.pixels = fresh.data();
+        const uint32_t whole = render (true);
+        surface.pixels = pixels.data();
+        check (whole == 1 && dirty[0].x == 0 && dirty[0].y == 0 && dirty[0].width == W && dirty[0].height == H, "%s: a whole repaint is one rectangle, the canvas", when);
+        int differ = 0, gutter = 0;
+        for (int y = 0; y < H; ++y)
+        {
+            for (int x = 0; x < W; ++x)
+                differ += pixels[(size_t) y * S + x] != fresh[(size_t) y * S + x];
+            for (int x = W; x < S; ++x)
+                gutter += pixels[(size_t) y * S + x] != 0u || fresh[(size_t) y * S + x] != 0x00123456u;
+        }
+        check (differ == 0, "%s: a partial repaint equals a whole one (%d pixels differ)", when, differ);
+        check (gutter == 0, "%s: the stride's gutter is not written (%d pixels)", when, gutter);
+    };
+    // Each gesture the page sent is closed, after its values, and no value of a page edit is outside one.
+    auto paired = [&] (const char* when) {
+        std::map<clap_id, int> open;
+        int bad = 0;
+        for (const auto& e : a.sent)
+        {
+            if (e.type == CLAP_EVENT_PARAM_GESTURE_BEGIN)
+                bad += open[e.id]++ != 0;
+            else if (e.type == CLAP_EVENT_PARAM_GESTURE_END)
+                bad += open[e.id]-- != 1;
+            else
+                bad += open[e.id] != 1;
+        }
+        for (const auto& o : open)
+            bad += o.second != 0;
+        check (bad == 0, "%s: every value inside its gesture, every gesture closed (%d wrong)", when, bad);
+    };
+    const uint32_t invalid = CLAP_INVALID_ID;
+
+    // Opening: the encoders show PERFORM, a redraw is asked for, the first frame is the whole canvas.
+    ext->on_open (a.plugin, W, H);
+    check (host.suggests == 1 && host.suggested == 0, "opening shows the encoders PERFORM (suggest_page 0)");
+    check (host.redraws16 >= 1, "opening asks for a frame");
+    int asked = host.redraws16;
+    check (render() == 1 && dirty[0].width == W && dirty[0].height == H, "the first frame is the whole canvas");
+    check (host.redraws16 > asked, "it asks for its next pose while it animates");
+    check (render() == 0, "the same moment again: nothing changed, no rectangles");
+    partialIsWhole ("PERFORM at open");
+    shot ("perform");
+
+    // The encoders' pages.
+    {
+        const auto p0 = page (0);
+        const std::vector<clap_id> want { a.id ("Spread"), a.id ("Character"), a.id ("F1 Cutoff"), a.id ("F2 Cutoff"),
+                                          a.id ("Spring Return"), a.id ("Perc Level"), a.id ("F1 Resonance"), a.id ("Spring Mix") };
+        check (std::equal (want.begin(), want.end(), p0.param_ids) && std::strcmp (p0.page_name, "PERFORM") == 0, "page 0: PERFORM's eight");
+        check (page (11).page_id == 0xdead, "no twelfth page");
+        int wrong = 0;
+        for (uint32_t i = 0; i < 11; ++i)
+        {
+            const auto p = page (i);
+            wrong += p.page_id != i;
+            for (int k = 0; k < 8; ++k)
+            {
+                double v;
+                wrong += p.param_ids[k] != invalid && ! a.params->get_value (a.plugin, p.param_ids[k], &v);
+            }
+            wrong += i >= 3 && (p.param_ids[6] != invalid || p.param_ids[7] != invalid);
+        }
+        check (wrong == 0, "every page names real parameters (the banks six, SHIFT's two empty)");
+    }
+
+    // Tabs act when the finger lets go on them; STEPS shows the step's encoders.
+    {
+        const int s0 = host.suggests;
+        touch (SIXTEEN_TOUCH_DOWN, 232 + 79 + 30, 20);
+        touch (SIXTEEN_TOUCH_UP, 120, 20); // let go elsewhere: nothing
+        check (host.suggests == s0, "a tap let go off its target does nothing");
+        check (tap (232 + 79 + 30, 20), "the STEPS tab takes a tap");
+        check (host.suggests == s0 + 1 && host.suggested == 1, "STEPS: suggest_page 1");
+        const auto p1 = page (1);
+        check (p1.param_ids[0] == a.id ("Step 1 Pitch") && std::strcmp (p1.page_name, "STEP 01") == 0, "page 1 is STEP 01");
+        partialIsWhole ("STEPS");
+    }
+    // Picking a step: the page's encoders follow it (changed()), by tap and by SELECT.
+    {
+        const int c0 = host.remoteChanges;
+        tap (8 + 96 * 2 + 40, 150);
+        check (host.remoteChanges == c0 + 1 && page (1).param_ids[0] == a.id ("Step 3 Pitch") && page (1).param_ids[2] == a.id ("Step 3 Velocity"),
+               "a tap on step 3: STEP 03 on the encoders");
+        check (ext->selector_turn (a.plugin, 1) && page (1).param_ids[1] == a.id ("Step 4 Gate Type") && host.remoteChanges == c0 + 2, "SELECT: step 4");
+        check (ext->selector_turn (a.plugin, -1) && page (1).param_ids[0] == a.id ("Step 3 Pitch"), "SELECT back: step 3");
+        check (! ext->selector_turn (a.plugin, -5) || page (1).param_ids[0] == a.id ("Step 1 Pitch"), "SELECT stops at step 1");
+        tap (8 + 96 * 2 + 40, 150);
+    }
+    // Copy, Paste, Undo: each value inside its own gesture, one mark_dirty an input.
+    {
+        set ({ { "Step 3 Pitch", 7.0 }, { "Step 3 Gate Type", 2.0 }, { "Step 3 Velocity", 0.5 } });
+        const double was[3] = { a.value ("Step 5 Pitch"), a.value ("Step 5 Gate Type"), a.value ("Step 5 Velocity") };
+        tap (580, 60); // COPY
+        tap (8 + 96 * 4 + 40, 150);
+        a.sent.clear();
+        const int d0 = host.dirties, rescans0 = host.rescans;
+        tap (660, 60); // PASTE 05
+        block();
+        check (host.rescans == rescans0, "active, the values reach the host as events: no rescan (%d)", host.rescans - rescans0);
+        const std::vector<std::pair<uint16_t, clap_id>> want {
+            { CLAP_EVENT_PARAM_GESTURE_BEGIN, a.id ("Step 5 Pitch") },     { CLAP_EVENT_PARAM_VALUE, a.id ("Step 5 Pitch") },
+            { CLAP_EVENT_PARAM_GESTURE_END, a.id ("Step 5 Pitch") },       { CLAP_EVENT_PARAM_GESTURE_BEGIN, a.id ("Step 5 Gate Type") },
+            { CLAP_EVENT_PARAM_VALUE, a.id ("Step 5 Gate Type") },         { CLAP_EVENT_PARAM_GESTURE_END, a.id ("Step 5 Gate Type") },
+            { CLAP_EVENT_PARAM_GESTURE_BEGIN, a.id ("Step 5 Velocity") }, { CLAP_EVENT_PARAM_VALUE, a.id ("Step 5 Velocity") },
+            { CLAP_EVENT_PARAM_GESTURE_END, a.id ("Step 5 Velocity") },
+        };
+        bool same = a.sent.size() == want.size();
+        for (size_t i = 0; same && i < want.size(); ++i)
+            same = a.sent[i].type == want[i].first && a.sent[i].id == want[i].second;
+        check (same, "PASTE 05: three values, each inside its own gesture, in order (%zu events)", a.sent.size());
+        check (a.value ("Step 5 Pitch") == 7.0 && a.value ("Step 5 Gate Type") == 2.0 && a.value ("Step 5 Velocity") == 0.5, "step 5 is step 3's");
+        check (host.dirties == d0 + 1, "one mark_dirty for the paste");
+        partialIsWhole ("STEPS after a paste");
+        shot ("steps");
+        tap (740, 60); // UNDO
+        block();
+        check (a.value ("Step 5 Pitch") == was[0] && a.value ("Step 5 Gate Type") == was[1] && a.value ("Step 5 Velocity") == was[2], "UNDO: step 5 as it was");
+        check (host.dirties == d0 + 2, "and one for the undo");
+        paired ("copy, paste, undo");
+    }
+
+    // PERFORM's XY field: one pair of gestures from finger down to finger up, mark_dirty only at the end.
+    {
+        tap (232 + 30, 20);
+        check (host.suggested == 0, "PERFORM: suggest_page 0");
+        a.sent.clear();
+        const int d0 = host.dirties;
+        touch (SIXTEEN_TOUCH_DOWN, 308 + 112, 189 - 43);
+        touch (SIXTEEN_TOUCH_MOVE, 308 + 224, 189 - 86);
+        block();
+        check (host.dirties == d0, "no mark_dirty while the drag is open");
+        const clap_id sx = a.id ("Spread"), cy = a.id ("Character");
+        check (a.sent.size() == 6 && a.sent[0].type == CLAP_EVENT_PARAM_GESTURE_BEGIN && a.sent[0].id == sx
+                   && a.sent[1].type == CLAP_EVENT_PARAM_GESTURE_BEGIN && a.sent[1].id == cy && a.sent[2].type == CLAP_EVENT_PARAM_VALUE
+                   && a.sent[5].type == CLAP_EVENT_PARAM_VALUE,
+               "the drag opens both gestures, then its values (%zu events)", a.sent.size());
+        check (std::fabs (a.value ("Spread") - 0.5) < 1e-6 && std::fabs (a.value ("Character") - 86.0 / 129.0) < 1e-6, "Spread across, Character up (%.4f %.4f)",
+               a.value ("Spread"), a.value ("Character"));
+        partialIsWhole ("PERFORM mid-drag");
+        touch (SIXTEEN_TOUCH_MOVE, 2000, -50); // past the field: held at its edges
+        check (a.value ("Spread") == 1.0 && a.value ("Character") == 1.0, "a drag past the field holds at the edges");
+        touch (SIXTEEN_TOUCH_UP, 2000, -50);
+        block();
+        check (a.sent.size() >= 2 && a.sent[a.sent.size() - 2].type == CLAP_EVENT_PARAM_GESTURE_END
+                   && a.sent.back().type == CLAP_EVENT_PARAM_GESTURE_END,
+               "letting go closes both gestures, after the last values");
+        check (host.dirties == d0 + 1, "one mark_dirty for the whole drag");
+        paired ("the XY drag");
+        // The page closing mid-drag closes its gestures.
+        a.sent.clear();
+        touch (SIXTEEN_TOUCH_DOWN, 308 + 50, 150);
+        ext->on_close (a.plugin);
+        block();
+        check (! a.sent.empty() && a.sent.back().type == CLAP_EVENT_PARAM_GESTURE_END, "closing mid-drag ends its gestures");
+        paired ("closing mid-drag");
+        check (host.dirties == d0 + 2, "and marks the state");
+        ext->on_open (a.plugin, W, H);
+        check (render (true) == 1, "open again: a whole frame");
+        // A touch-down on the rail while a drag is open (a host that lost the TOUCH_UP): the drag ends there, and the
+        // new touch's moves drag nothing.
+        a.sent.clear();
+        touch (SIXTEEN_TOUCH_DOWN, 308 + 112, 189 - 43);
+        const double held = a.value ("Character");
+        touch (SIXTEEN_TOUCH_DOWN, 232 + 30, 20);
+        touch (SIXTEEN_TOUCH_MOVE, 232 + 30, 24);
+        touch (SIXTEEN_TOUCH_UP, 232 + 30, 24);
+        block();
+        check (a.value ("Character") == held, "a new touch on the rail drags nothing (Character %g, was %g)", a.value ("Character"), held);
+        paired ("a touch-down over an open drag");
+        // A drag longer than the queue, the host running no block meanwhile: its last values still go before its ends.
+        a.sent.clear();
+        touch (SIXTEEN_TOUCH_DOWN, 308 + 60, 150);
+        for (int i = 0; i < 200; ++i)
+            touch (SIXTEEN_TOUCH_MOVE, 308 + 60 + (i % 2) * 200, 150 - (i % 2) * 80);
+        touch (SIXTEEN_TOUCH_MOVE, 308 + 300, 80);
+        touch (SIXTEEN_TOUCH_UP, 308 + 300, 80);
+        block();
+        block();
+        paired ("a drag past the queue's room");
+        double lastX = -1.0, lastY = -1.0;
+        for (const auto& e : a.sent)
+        {
+            if (e.type == CLAP_EVENT_PARAM_VALUE && e.id == a.id ("Spread"))
+                lastX = e.value;
+            if (e.type == CLAP_EVENT_PARAM_VALUE && e.id == a.id ("Character"))
+                lastY = e.value;
+        }
+        check (lastX == a.value ("Spread") && lastY == a.value ("Character"), "its last values told are where it let go (%g %g)", lastX, lastY);
+    }
+
+    // A host that refuses the events: they wait, in order, and a block is asked for.
+    {
+        a.sent.clear();
+        a.refuse = 1;
+        tap (100, 44 + 20); // MODEL: the next model, auditioned
+        const double model = a.value ("Model");
+        const int p0 = host.processes;
+        block();
+        check (a.sent.empty() && host.processes > p0, "refused: nothing went, a block is asked for");
+        block();
+        check (a.sent.size() == 3 && a.sent[1].type == CLAP_EVENT_PARAM_VALUE && a.sent[1].id == a.id ("Model") && a.sent[1].value == model,
+               "the next block tells it, whole and in order (%zu events)", a.sent.size());
+        block (48000 / 4);
+        check (peakOf (L) > 0.01f, "MODEL auditions the next model (peak %.3f)", peakOf (L));
+        paired ("a refused report");
+    }
+
+    // KEYS: a plate latches and the encoders tune it; CLEAR lets go.
+    {
+        tap (232 + 2 * 79 + 30, 20);
+        check (host.suggested == 2, "KEYS: suggest_page 2");
+        const int dirtiesBefore = host.dirties;
+        tap (8 + 96 + 40, 150); // key 2
+        block();
+        block();
+        a.plugin->on_main_thread (a.plugin);
+        check (host.dirties > dirtiesBefore, "a key that puts Play Mode on Chord marks the state changed (saved with the project)");
+        check (page (2).param_ids[0] == a.id ("Step 2 Pitch") && std::strcmp (page (2).page_name, "KEY 02") == 0, "page 2 tunes key 2");
+        check (a.value ("Play Mode") == 1.0, "a latched key puts Play Mode on Chord (%g)", a.value ("Play Mode"));
+        partialIsWhole ("KEYS latched");
+        shot ("keys");
+        tap (720, 60); // CLEAR
+        block();
+        partialIsWhole ("KEYS cleared");
+    }
+
+    // SOUND: the banks on the encoders.
+    {
+        tap (232 + 3 * 79 + 30, 20);
+        check (host.suggested == 3, "SOUND: VOICE on the encoders (page 3)");
+        tap (8 + 50, 44 + 45 + 20); // bank 3, FILTERS
+        const auto p5 = page (5);
+        check (host.suggested == 5 && p5.param_ids[0] == a.id ("F1 Mode") && p5.param_ids[5] == a.id ("Key Track") && p5.param_ids[6] == invalid,
+               "FILTERS: page 5, F1 Mode to Key Track");
+        partialIsWhole ("SOUND, FILTERS");
+        shot ("sound");
+        check (ext->selector_turn (a.plugin, 1) && host.suggested == 6, "SELECT: the next bank, page 6");
+        uint32_t ids[6];
+        char name[SIXTEEN_SCREEN_V1_TAB_NAME_SIZE];
+        check (v1->knobs (a.plugin, ids, name) && ids[0] == a.id ("Env Mode") && std::strcmp (name, "ECHELON - ENVELOPE") == 0,
+               "version 1's knobs: the bank in view (%s)", name);
+    }
+
+    // Sequence: the step strip under the strands, PREVIEW plays the sequence on its own clock.
+    {
+        set ({ { "Play Mode", 2.0 } });
+        tap (232 + 30, 20);
+        partialIsWhole ("PERFORM in Sequence");
+        tap (552 + 76 + 30, 20); // PREVIEW
+        block (48000 / 2);
+        check (peakOf (L) > 0.01f, "PREVIEW plays the sequence (peak %.3f)", peakOf (L));
+        partialIsWhole ("PERFORM previewing");
+        shot ("perform-sequence");
+        tap (552 + 76 + 30, 20); // STOP
+        block (48000);
+    }
+
+    // At rest after 4 s: the frames stop asking; the song playing wakes it.
+    {
+        now += 5000;
+        render();
+        now += 5000;
+        render();
+        asked = host.redraws16;
+        check (render() == 0 && host.redraws16 == asked, "at rest: no rectangles, no next frame asked");
+        block (128, true);
+        check (host.redraws16 > asked, "the song playing asks for a frame");
+        asked = host.redraws16;
+        render();
+        check (host.redraws16 > asked, "and it animates while the song plays");
+        for (int i = 0; i < 3; ++i)
+        {
+            block (1024, true);
+            render();
+            now += 15; // within the same 40 ms pose, mostly
+            partialIsWhole ("PERFORM between two poses");
+        }
+    }
+
+    // A newer surface (a grown struct, a later version) is drawn into; a frame refused does not stop the requests.
+    {
+        surface.struct_size = sizeof (sixteen_screen_surface_t) + 16, surface.version = SIXTEEN_SCREEN_VERSION + 1;
+        check (render (true) == 1, "a later surface: a whole frame");
+        surface.version = 0;
+        check (render (true) == 0, "a surface of no known version: refused");
+        surface.struct_size = sizeof (sixteen_screen_surface_t), surface.version = SIXTEEN_SCREEN_VERSION;
+        asked = host.redraws16;
+        tap (232 + 30, 20);
+        check (host.redraws16 > asked, "the next input still asks for a frame");
+    }
+
+    // PREVIEW is dim where the engine plays no preview: on Sequence's own clock as outside Sequence.
+    {
+        auto tagArea = [&] () {
+            render (true);
+            std::vector<uint32_t> t;
+            for (int y = 0; y < 44; ++y)
+                t.insert (t.end(), pixels.begin() + (size_t) y * S + 552 + 76, pixels.begin() + (size_t) y * S + 552 + 152);
+            return t;
+        };
+        set ({ { "Play Mode", 2.0 }, { "Seq Sync", 0.0 } });
+        const auto lit = tagArea();
+        set ({ { "Seq Sync", 1.0 } });
+        const auto own = tagArea();
+        set ({ { "Play Mode", 0.0 }, { "Seq Sync", 0.0 } });
+        const auto mono = tagArea();
+        check (lit != mono && own == mono, "PREVIEW lit on the host's clock, dim on its own clock and outside Sequence");
+    }
+
+    // At rest, a tail's last step on the meter: the frame last asked for shows what a whole repaint shows.
+    {
+        set ({ { "Env Mode", 1.0 } });
+        clearOut();
+        a.render (2400, 128, { on (a.framesDone, 60), off (a.framesDone + 1200, 60) }, L, R, nullptr);
+        render();
+        now += 5000;
+        render();
+        render();
+        for (int i = 0; i < 400; ++i) // 8.5 s of the tail, the host painting only when asked
+        {
+            asked = host.redraws16;
+            block (1024);
+            if (host.redraws16 != asked)
+                render();
+        }
+        std::fill (fresh.begin(), fresh.end(), 0u);
+        surface.pixels = fresh.data();
+        render (true);
+        surface.pixels = pixels.data();
+        int differ = 0;
+        for (int y = 0; y < H; ++y)
+            for (int x = 0; x < W; ++x)
+                differ += pixels[(size_t) y * S + x] != fresh[(size_t) y * S + x];
+        check (differ == 0, "at rest after a tail, the last frame asked for is the whole picture (%d pixels differ)", differ);
+    }
+
+    // Version 1: the fixed canvas, true only when a pixel changed.
+    {
+        std::vector<uint32_t> old ((size_t) 780 * 285, 0);
+        sixteen_screen_surface_v1_t s1 { old.data(), 780, 285, 780, now };
+        check (v1->render (a.plugin, &s1, true), "version 1: a whole frame");
+        now += 5000;
+        s1.now_ms = now;
+        v1->render (a.plugin, &s1, false);
+        check (! v1->render (a.plugin, &s1, false), "version 1: unchanged, false");
+    }
+
+    // A smaller canvas: clipped, never past it.
+    {
+        ext->on_close (a.plugin);
+        ext->on_open (a.plugin, 400, 200);
+        std::vector<uint32_t> small ((size_t) 400 * 200, 0);
+        sixteen_screen_surface_t s2 { sizeof (sixteen_screen_surface_t), SIXTEEN_SCREEN_VERSION, small.data(), 400, 200, 400, 0, now };
+        check (ext->render (a.plugin, &s2, true, dirty, SIXTEEN_SCREEN_MAX_DIRTY) == 1 && dirty[0].width == 400 && dirty[0].height == 200,
+               "a 400 x 200 canvas: one rectangle, the canvas");
+        tap (232 + 79 + 30, 20);
+        s2.now_ms = now;
+        const uint32_t n = ext->render (a.plugin, &s2, false, dirty, SIXTEEN_SCREEN_MAX_DIRTY);
+        bool within = true;
+        for (uint32_t i = 0; i < n; ++i)
+            within = within && dirty[i].x + dirty[i].width <= 400 && dirty[i].y + dirty[i].height <= 200;
+        check (within, "its rectangles stay inside it");
+        ext->on_close (a.plugin);
+    }
+
+    // What the page set is in the saved state.
+    {
+        const auto bytes = a.save();
+        Host other;
+        Instance b (library, &other.clap);
+        check (b.load (bytes) && b.value ("Spread") == a.value ("Spread") && b.value ("Model") == a.value ("Model"), "the page's edits are saved");
+    }
+}
 
 int main (int argc, char** argv)
 {
@@ -677,6 +1571,10 @@ int main (int argc, char** argv)
     testRates();
     testTail();
     testSequencer();
+    testScreen (argc > 3 ? argv[3] : "");
+    testSp16 (argc > 3 ? argv[3] : "");
+    testDroneAudition();
+    testPingPulse();
     std::printf ("host: %d checks, %d failed\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

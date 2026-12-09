@@ -1,14 +1,15 @@
 # hdslave Echelon
 
-> **Work in progress: Phase 2's engine is built.** 0.3.0 has all eight models and the eight-step sequencer, on top of
-> Phase 1's sound and the four lineage changes (below). No screen page and no desktop build yet. **Not yet run on the
-> MPC Sample or the SP-16**, and not yet judged by ear.
+> **Work in progress: Phase 3's two pages are built.** 0.4.0 adds the MPC Sample's page and the SP-16's to 0.3.0's
+> engine (all eight models, the eight-step sequencer, the four lineage changes); the sound is 0.3.0's to the bit. No
+> desktop build yet. **Not yet run on the MPC Sample or the SP-16 hardware** (the pages were checked in hdslaveOS's
+> CLAP host and in a DriftOS preview), and not yet judged by ear.
 
 **An eight-oscillator paraphonic synthesizer as a CLAP plug-in for the Akai MPC Sample (and, later, the SP-16 and
 desktops).** It is modelled on the signal flow of Eowave's Quadrantid Swarm: eight oscillators of one model played
 as a stack (Mono) or as eight notes (Chord), a percussion voice, two filters, one VCA, a Drone latch, and a spring
 reverb whose return feeds back into the mixer. Hosts list it as **hdslave Echelon** (id `com.hdslave.echelon`,
-version 0.3.0). The hardware's name appears only in this README; the plug-in's names, presets and texts are its own.
+version 0.4.0). The hardware's name appears only in this README; the plug-in's names, presets and texts are its own.
 Echelon is not made or endorsed by Eowave and contains none of its code or artwork.
 
 The full list of synths and drum machines is [hdslave Synths & Drum Machines](https://github.com/hdslave/hdslave-Synths-and-Drum-Machines).
@@ -162,7 +163,62 @@ tone's odd harmonics
 are weaker (third −20 dB against −13, fifth −42 against −29); and the stack under it must be quiet (Osc Level 0.15)
 for the tone to stay put, or it pulls the tone toward the stack's harmonics.
 
-## Documented and inferred
+## The pages (0.4.0)
+
+Both pages share one look: obsidian black, Acid Volt for what plays now, Ultraviolet for what is stored, crimson for
+what is held or struck, text in Departure Mono, and the eight strands of the chamber in eight hues (a strand a slot,
+folded by Character, spaced by Spread). They animate only while the song plays, while a sequence runs on its own
+clock, and for 4 seconds after an input, a pot or encoder move or a note (decision D5); at rest they draw nothing.
+The pages show what the plug-in does: nothing on them changes the sound.
+
+### MPC Sample (melodee.screen/1, 320 × 218)
+
+Ten pages. **Minus** and **Plus** move between them and stop at both ends: PLAY, STEPS, KEYS, then VOICE, MIX,
+FILTER, ENV, MOD, SPRING and SEQ (while a value is being edited they step it by a sixteenth of its range instead).
+**K1–K3** turn what the dock at the bottom names.
+
+| Page | Wheel | Push | Shift+Push (where the host passes it) | K1–K3 |
+|---|---|---|---|---|
+| PLAY | picks a chip: Model, Play Mode, Env | the chip's next choice, auditioned | lets go of a held Drone, else Ping | Spread, Character, F1 Cutoff |
+| STEPS | picks a step | auditions it as the sequencer plays it | opens Copy / Paste / Undo | the step's Pitch, Gate, Velocity |
+| KEYS | picks a key plate | latches it or lets go | lets go of a held Drone, else clears the keys | the plate's pitch (its step's), Character, F1 Cutoff |
+| VOICE to SEQ | picks a row | edits it (the wheel turns it; Push again ends), or acts on a button row: Ping Tank on SPRING, Preview and Reset on SEQ | lets go of a held Drone | the row and the two under it |
+
+- **The audition** plays C4 for a quarter second; in Sequence the picked step as the sequencer would; with Env on
+  Drone it latches the Drone instead. While a Drone is held, a new model is heard on the Drone itself, where it is (a
+  note would move it). A first key plate puts Play Mode on Chord; the host is told and the project marked changed.
+- **SEQ's Preview row** plays and stops the preview, or says why it cannot: Seq only, Own clock (Seq Sync on Free),
+  Song runs.
+- **In Sequence** PLAY shows the eight steps under the strands, the playhead in Acid Volt, rests as a dash and the
+  steps past Length hatched.
+- **hdslaveOS 0.11 keeps Shift+Push for Back** (unless the device's stock controls are set). There the printed
+  **ERASE** key does decision D3's two removals: it lets go of a held Drone on any page, and clears the keys on KEYS.
+  Echelon takes ERASE through `melodee.screen-host/2` only while there is something to remove, so ERASE lights then
+  and keeps its own job otherwise. The hints name ERASE on hdslaveOS 0.11 and Shift+Push on older hosts. Ping stays on
+  SPRING's button row. STEPS' Copy / Paste / Undo has no other way in yet on hdslaveOS 0.11.
+
+### SP-16 (org.sixteen.screen/2, and /1 for older hosts; 780 × 285)
+
+A rail of four tabs (PERFORM, STEPS, KEYS, SOUND) with **PING**, **PREVIEW** (STOP while it plays; dim where no
+preview can play: outside Sequence, on its own clock, or while the song runs it) and, while a Drone is held,
+**REL DRONE**; the tab's task area; a status row (the page, the step in edit and
+SHIFT's two encoders, the clock and tempo, the slots sounding, the output, the Drone). A tap acts when the finger lets
+go on what it went down on.
+
+| Tab | Touch | SELECT turn / push | E1–E6 (SHIFT + E1, E2) |
+|---|---|---|---|
+| PERFORM | four modules: MODEL, PLAY MODE, ENV (a tap takes the next choice and auditions it), AUDITION; the XY field: Spread across, Character up, held to the field while the finger drags | the module / its action | Spread, Character, F1 Cutoff, F2 Cutoff, Spring Return, Perc Level (F1 Resonance, Spring Mix) |
+| STEPS | a step's column picks it; COPY, PASTE, UNDO | the step / auditions it | the step's Pitch, Gate, Velocity, Seq Rate, Swing, Chance (Length, Direction) |
+| KEYS | a plate latches or lets go; CLEAR | the plate / latches it | the plate's pitch, Attack, Decay/Release, F1 Cutoff, F2 Cutoff, Spring Mix (Spread, Character) |
+| SOUND | eight banks: VOICE, MIX / PERC, FILTERS, ENVELOPE, LFO, SPRING, CLOCK, MOD / PATTERN; each with its scope | the bank / auditions | the bank's six |
+
+The encoders' pages are CLAP remote controls: eleven of them (PERFORM, the step in edit, the key plate in tune, the
+eight banks). The page shows the host the one for its tab (`suggest_page`) and tells it when the step or plate they
+follow changes (`changed`). They are offered only to a host of `org.sixteen.screen-host/2`, so the MPC's Edit list
+keeps the parameter modules. Every value the page sets goes to the host inside its own gesture; an XY drag holds
+Spread's and Character's gestures open from finger down to finger up, and the host's state is marked changed once
+the edit is complete. The page keeps the picture it gave the host and reports only the rectangles that changed.
+
 
 From the manual ([Quadrantid Swarm User Manual v2, printed pages 3–7](https://www.rawvoltage.wien/pdf-attachments/swarm%20manual%20online%20v2.pdf#page=2)):
 the eight models, their waveforms (Organ sines; Strings saws; Drone triangles; Reed eight pairs, the second slightly
@@ -285,21 +341,22 @@ Organ patch played by the sequencer on the song's clock in 32nd notes, swung, ev
 
 | Mode | Instructions a block | Share at 1 IPC |
 |---|---|---|
-| hot Organ, Mono / Chord | 119,030 / 131,802 | 2.5 % / 2.7 % |
-| hot Strings, Mono / Chord | 108,916 / 121,143 | 2.3 % / 2.5 % |
-| hot Drone, Mono / Chord | 107,555 / 120,829 | 2.2 % / 2.5 % |
-| hot Reed, Mono / Chord | 122,287 / 137,507 | 2.5 % / 2.9 % |
-| hot Metal, Mono / Chord | 101,982 / 116,461 | 2.1 % / 2.4 % |
-| hot Chiptune, Mono / Chord | 96,364 / 106,474 | 2.0 % / 2.2 % |
-| hot Grain, Mono / Chord | 101,836 / 115,481 | 2.1 % / 2.4 % |
-| hot Noise, Mono / Chord | **239,810** / 132,746 | **5.0 %** / 2.8 % |
-| hot sequence | 124,498 | 2.6 % |
-| feedback: the hot modes with both resonances and Spring Return at 100 % | 101,329–**244,493** | 2.1–**5.1 %** |
-| typical (an Organ line at Init) | 118,443 | 2.5 % |
-| stopped | 6,353 | 0.1 % |
+| hot Organ, Mono / Chord | 121,215 / 133,969 | 2.5 % / 2.8 % |
+| hot Strings, Mono / Chord | 111,101 / 123,312 | 2.3 % / 2.6 % |
+| hot Drone, Mono / Chord | 109,741 / 122,997 | 2.3 % / 2.6 % |
+| hot Reed, Mono / Chord | 124,475 / 139,677 | 2.6 % / 2.9 % |
+| hot Metal, Mono / Chord | 104,166 / 118,624 | 2.2 % / 2.5 % |
+| hot Chiptune, Mono / Chord | 98,536 / 108,631 | 2.1 % / 2.3 % |
+| hot Grain, Mono / Chord | 104,025 / 117,682 | 2.2 % / 2.5 % |
+| hot Noise, Mono / Chord | **241,991** / 134,908 | **5.0 %** / 2.8 % |
+| hot sequence | 126,700 | 2.6 % |
+| feedback: the hot modes with both resonances and Spring Return at 100 % (0.3.0's figures) | 101,329–**244,493** | 2.1–**5.1 %** |
+| typical (an Organ line at Init) | 120,670 | 2.5 % |
+| stopped | 8,466 | 0.2 % |
 
-Against 0.2.0, the hot modes cost 1–5 % less (Reed in Mono 1 % more), typical 2.5 % less and stopped 4 % more (the
-sequencer's checks). Each oscillator loop is now compiled once a model, so a slot's samples no longer pass the choice
+The pages add about 2,150 instructions to every block in every mode (0.4.0): the output's peak for the meter and
+what the page shows, published from the audio side whether a page is open or not. Without that, against 0.2.0 the
+hot modes cost 1–5 % less (Reed in Mono 1 % more), typical 2.5 % less and stopped 4 % more (the sequencer's checks). Each oscillator loop is now compiled once a model, so a slot's samples no longer pass the choice
 of model each time: before that change, with eight models in the choice, hot Organ in Mono measured 129,473 (6 % over
 0.2.0). The new models cost no more than Phase 1's. Hot Noise in Mono stays the dearest: at full Spread the interval puts the
 upper oscillators 4–7 octaves over the root, where Noise's register runs at its cap. Past 80 % Resonance each filter
@@ -311,27 +368,44 @@ misses and stalls are not counted, so the share at one instruction a cycle is a 
 
 | Mode | Average a callback | Largest | Share (average / largest) |
 |---|---|---|---|
-| hot Organ, Mono / Chord | 82,072 / 87,377 | 87,342 / 93,174 | 5.7 / 6.0 %, 6.0 / 6.4 % |
-| hot Strings, Mono / Chord | 71,402 / 76,439 | 77,052 / 82,166 | 4.9 / 5.3 %, 5.3 / 5.7 % |
-| hot Drone, Mono / Chord | 71,418 / 77,288 | 76,863 / 83,251 | 4.9 / 5.3 %, 5.3 / 5.8 % |
-| hot Reed, Mono / Chord | 78,577 / 85,942 | 83,431 / 90,963 | 5.4 / 5.9 %, 5.8 / 6.3 % |
-| hot Metal, Mono / Chord | 64,993 / 72,191 | 69,803 / 77,411 | 4.5 / 5.0 %, 4.8 / 5.4 % |
-| hot Chiptune, Mono / Chord | 63,262 / 67,637 | 69,670 / 73,476 | 4.4 / 4.7 %, 4.8 / 5.1 % |
-| hot Grain, Mono / Chord | 65,167 / 72,084 | 69,833 / 77,745 | 4.5 / 5.0 %, 4.8 / 5.4 % |
-| hot Noise, Mono / Chord | 132,940 / 78,209 | **162,244** / 85,012 | 9.2 / 5.4 %, **11.2** / 5.9 % |
-| hot sequence | 86,069 | 90,926 | 6.0 %, 6.3 % |
-| feedback: Organ Chord, Reed Chord, Noise Mono, Grain Chord | 90,385 / 89,027 / 136,030 / 75,504 | 95,629 / 93,973 / **165,718** / 80,863 | 6.3 / 6.2 / 9.4 / 5.2 %, 6.6 / 6.5 / **11.5** / 5.6 % |
-| typical | 81,777 | 86,612 | 5.7 %, 6.0 % |
-| stopped | 3,887 | 3,916 | 0.3 % |
+| hot Organ, Mono / Chord | 83,553 / 88,828 | 88,859 / 94,637 | 5.8 / 6.1 %, 6.1 / 6.5 % |
+| hot Strings, Mono / Chord | 72,882 / 77,891 | 78,548 / 83,618 | 5.0 / 5.4 %, 5.4 / 5.8 % |
+| hot Drone, Mono / Chord | 72,899 / 78,740 | 78,380 / 84,714 | 5.0 / 5.4 %, 5.4 / 5.9 % |
+| hot Reed, Mono / Chord | 80,058 / 87,394 | 84,948 / 92,426 | 5.5 / 6.0 %, 5.9 / 6.4 % |
+| hot Metal, Mono / Chord | 66,474 / 73,643 | 71,299 / 78,874 | 4.6 / 5.1 %, 4.9 / 5.5 % |
+| hot Chiptune, Mono / Chord | 64,748 / 69,093 | 71,171 / 74,932 | 4.5 / 4.8 %, 4.9 / 5.2 % |
+| hot Grain, Mono / Chord | 66,649 / 73,536 | 71,329 / 79,197 | 4.6 / 5.1 %, 4.9 / 5.5 % |
+| hot Noise, Mono / Chord | 134,421 / 79,661 | **163,740** / 86,475 | 9.3 / 5.5 %, **11.3** / 6.0 % |
+| hot sequence | 87,584 | 92,463 | 6.1 %, 6.4 % |
+| feedback (0.3.0's figures): Organ Chord, Reed Chord, Noise Mono, Grain Chord | 90,385 / 89,027 / 136,030 / 75,504 | 95,629 / 93,973 / **165,718** / 80,863 | 6.3 / 6.2 / 9.4 / 5.2 %, 6.6 / 6.5 / **11.5** / 5.6 % |
+| typical | 83,258 | 88,129 | 5.8 %, 6.1 % |
+| stopped | 5,371 | 5,401 | 0.4 % |
 
-On the SP-16 the hot modes are 2–10 % under 0.2.0 (Reed the most) and typical 5 %, for the same reason; stopped is
-3 % over. The first callback, where a patch's values all arrive at once, is counted apart: 85k–184k in the playing
+On the SP-16 the pages add about 1,480 guest instructions to every callback (0.4.0). Without that, the hot modes are
+2–10 % under 0.2.0 (Reed the most) and typical 5 %, for the same reason; stopped is 3 % over. The first callback, where a patch's values all arrive at once, is counted apart: 85k–184k in the playing
 modes (12.7 % at most).
 
-**The strands (decision D5, still open).** `tests/strands.cpp` draws the eight strands of the planned pages over the
-whole page, in three tiers, each including the one before. It is a stand-in for measuring, not the page: plain
-anti-aliased strands folded by Character; plus a halo; plus folds travelling every frame, a hue per strand and three
-light pulses on each. Per frame:
+**The pages.** A frame of each page's paint, as its host paints it. MPC (`tools/bench.sh`, callgrind, a frame every
+40 ms; 72 M cycles of one A55 core between frames):
+
+| PLAY moving (Sequence, the song playing) | PLAY, K1 turning | PLAY at rest | STEPS playing | KEYS, K1 turning | FILTER, a value edited | a whole repaint |
+|---|---|---|---|---|---|---|
+| 783,782 | 853,727 | 1,691 | 144,367 | 498,754 | 436,714 | 820,965 |
+
+SP-16 (`tools/bench-sp16.sh`, guest instructions under qemu-arm as a Cortex-A9, a frame every 33 ms, DriftOS's
+fastest: 32.9 M cycles of the 996 MHz A9 between frames; average / largest):
+
+| PERFORM moving | PERFORM, an XY drag | PERFORM at rest | STEPS playing | KEYS, E1 turning | SOUND, F1 Cutoff turning | a whole repaint |
+|---|---|---|---|---|---|---|
+| 1,964,776 / 2,775,943 | 2,363,256 / 2,754,701 | 1,236 | 390,908 / 1,713,485 | 1,660,032 / 1,804,470 | 1,243,078 / 1,387,028 | 1,779,290 / 1,882,844 |
+
+At one instruction a cycle the busiest SP-16 frame is 8.4 % of the time between frames, on the host's UI thread,
+beside the audio on the same cores. At rest both pages find nothing to draw.
+
+**The strands (decision D5).** `tests/strands.cpp` draws the eight strands over the whole page, in three tiers, each
+including the one before. It is a stand-in for measuring, not the page: plain anti-aliased strands folded by
+Character; plus a halo; plus folds travelling every frame, a hue per strand and three light pulses on each. Per
+frame:
 
 | Tier | MPC, 320 × 218 (callgrind, instructions) | SP-16, 780 × 285 (qemu, guest instructions, average / largest) |
 |---|---|---|
@@ -340,9 +414,8 @@ light pulses on each. Per frame:
 | with a halo | 607,037 | 1,412,084 / 1,693,926 |
 | kinetic | 706,186 | 1,655,118 / 1,979,616 |
 
-The family's MPC pages cost 70k–560k instructions a frame. On the SP-16 a kinetic frame is about 1.15 times one audio
-callback's whole budget at one instruction a cycle, drawn beside the audio on the same cores. Which tier each device
-runs, and how often, is the owner's choice.
+The family's MPC pages cost 70k–560k instructions a frame. The owner chose (D5, 2026-12-09) kinetic strands on both
+devices, only while playing or for 4 seconds after an input: the pages above draw them that way.
 
 ## Building and testing
 
@@ -364,6 +437,12 @@ runs, and how often, is the owner's choice.
   the tail; all 72 parameters at their fixed ids and their texts, the state (72 pairs) and twelve presets; the
   sequence through the process call alike at blocks 1/37/64/128/4096 on both clocks, its own clock asking for every
   block (and none on the host's clock stopped), a flush that starts it asking too, a CC storm.
+  The two pages (0.4.0), each through its own extension as its host calls it: every page's K1–K3 or encoder page,
+  a partial repaint equal to a whole one pixel for pixel (between two animation poses too, and at rest after a
+  tail), the rest after 4 s with nothing drawn or asked for, each input's values told to the host (on the SP-16 inside
+  their gestures, the XY drag in one pair, a drag longer than the queue's room still in order, a refused report waiting
+  in order), the state marked changed once an edit is complete (a key plate's Play Mode too), the Drone held through an
+  audition, Ping's pulse after a rest, ERASE through both hosts' keys(), a later SP-16 surface version.
 - `tests/fingerprint.cpp`: 107 scenarios hashed to the bit against `tests/fingerprint.txt`; each block-size twin must
   match its 128-frame scenario. 0.3.0 added 43 (the five presets, the sequencer on the host's clock with Stop and a
   jump, the song straight through, Free, a late wrap at 44.1 kHz, jitter, eight random patches over all 72
@@ -387,5 +466,5 @@ findings failed on the build before its fix, and the Clock Div one fails when th
 
 ## Install
 
-Not staged. Once released, the MPC build goes to `Melodee/Plugins/hdslave/hdslave Echelon.clap` on the card. The
-SP-16 build is for measurement only until it has a page.
+Not staged. Once released, the MPC build goes to `Melodee/Plugins/hdslave/hdslave Echelon.clap` on the card, and the
+SP-16 build (`build/Echelon-sp16.clap`) to `Plugins/` at the root of DriftOS's stick.

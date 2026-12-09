@@ -22,6 +22,16 @@ for mode in $MODES; do
     line=$(qemu-arm -cpu cortex-a9 -L /opt/sp16/sysroot -plugin "build/sp16/count.so,$markers,skip=1" build/sp16/bench "$mode" "$SECONDS_RUN" 44100 64 2>&1 >/dev/null | grep 'Guest instructions')
     echo "$line" | awk -v m="$mode" -v f="$first" '{ gsub(",", "", $7); printf "%-16s average %7.0f, max %7.0f guest instructions a callback (%4.1f %% / %4.1f %% of 1.445 M cycles at 1 IPC); first callback %7.0f\n", m, $7, $9, $7 / 1445000 * 100, $9 / 1445000 * 100, f }'
 done
+# The SP-16 page: a frame of its render at DriftOS's fastest (every 33 ms, 32.9 M cycles at 996 MHz), each mode
+# (tests/pagebench16.cpp; PAGE= to skip).
+if [ -n "${PAGE:-1}" ]; then
+    make -s build/sp16/pagebench16 >/dev/null
+    markers=$(arm-linux-gnueabi-nm build/sp16/pagebench16 | awk '$3=="bench_begin" {b=$1} $3=="bench_end" {e=$1} END {if (!b || !e) exit 1; print "begin=" b ",end=" e}')
+    for page in perform-kinetic perform-drag perform-rest steps keys sound whole; do
+        line=$(qemu-arm -cpu cortex-a9 -L /opt/sp16/sysroot -plugin "build/sp16/count.so,$markers" build/sp16/pagebench16 "$page" 120 2>&1 >/dev/null | grep 'Guest instructions')
+        echo "$line" | awk -v m="page-$page" '{ gsub(",", "", $7); gsub(",", "", $9); printf "%-20s average %9.0f, max %9.0f guest instructions a frame (%4.1f %% / %4.1f %% of a 33 ms frame at 1 IPC)\n", m, $7, $9, $7 / 32868000 * 100, $9 / 32868000 * 100 }'
+    done
+fi
 # D5: a frame of the strand renderer at the SP-16 page's 780 x 285, each tier (tests/strands.cpp).
 [ -n "${STRANDS:-1}" ] || exit 0
 make -s build/sp16/strands >/dev/null

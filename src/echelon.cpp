@@ -1,16 +1,21 @@
 // Echelon: eight oscillator strands as one stack or an eight-note chord, a percussion voice, two filters and a spring
 // tank that feeds back into the mix, and an eight-step sequencer, as a CLAP plug-in for the Akai MPC Sample (and the
-// SP-16 later). This file is the CLAP side: the factory, ports, parameters, state, presets and the process call, which
-// cuts the block at each event so every change lands on its frame. The sound is in engine.h. No page yet (Phase 3).
+// SP-16). This file is the CLAP side: the factory, ports, parameters, state, presets and the process call, which cuts
+// the block at each event so every change lands on its frame. The sound is in engine.h; the MPC's page is in screen.h,
+// the SP-16's in screen_sp16.h.
 #include "engine.h"
+#include "melodee_screen.h"
 #include "params.h"
 #include "presets.h"
+#include "screen.h"
+#include "screen_sp16.h"
 
 #include <clap/clap.h>
 
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <new>
@@ -20,6 +25,26 @@ namespace echelon
 namespace
 {
 const char* const features[] = { CLAP_PLUGIN_FEATURE_INSTRUMENT, CLAP_PLUGIN_FEATURE_SYNTHESIZER, CLAP_PLUGIN_FEATURE_STEREO, nullptr };
+
+// The pads as hdslaveOS reads them from a plug-in's library (a drum map; the plan, "MPC Drum Map", Option A): a plug-in
+// track on Echelon plays its pads as notes 36-51 (pads A01-A16) whatever the track's octave, key or scale, and its
+// - / + move the bank (B 52-67, C 68-83, D 84-99). In Sequence pads 1-8 audition steps 1-8 and pads 9-16 again, an
+// octave a bank (padOf, params.h); Mono and Chord play the notes as they are. Kept in the binary by padsJson().
+[[gnu::used]] const char padMapJson[] =
+    "{\"pad_layout\":\"drums\",\"name\":\"hdslave Echelon\",\"levels\":{"
+    "\"p1\":{\"name\":\"Step 1\",\"note\":36},\"p2\":{\"name\":\"Step 2\",\"note\":37},"
+    "\"p3\":{\"name\":\"Step 3\",\"note\":38},\"p4\":{\"name\":\"Step 4\",\"note\":39},"
+    "\"p5\":{\"name\":\"Step 5\",\"note\":40},\"p6\":{\"name\":\"Step 6\",\"note\":41},"
+    "\"p7\":{\"name\":\"Step 7\",\"note\":42},\"p8\":{\"name\":\"Step 8\",\"note\":43},"
+    "\"p9\":{\"name\":\"Step 1\",\"note\":44},\"p10\":{\"name\":\"Step 2\",\"note\":45},"
+    "\"p11\":{\"name\":\"Step 3\",\"note\":46},\"p12\":{\"name\":\"Step 4\",\"note\":47},"
+    "\"p13\":{\"name\":\"Step 5\",\"note\":48},\"p14\":{\"name\":\"Step 6\",\"note\":49},"
+    "\"p15\":{\"name\":\"Step 7\",\"note\":50},\"p16\":{\"name\":\"Step 8\",\"note\":51}}}";
+const char* padsJson()
+{
+    const char* volatile json = padMapJson;
+    return json;
+}
 
 const clap_plugin_descriptor descriptor {
     CLAP_VERSION, "com.hdslave.echelon", "hdslave Echelon", "hdslave", "", "", "", ECHELON_VERSION,
@@ -49,7 +74,61 @@ struct Plugin
     // Quantize: when one moves, the host is asked (from the main thread) to read the texts again.
     std::atomic<bool> textStale { false };
     const clap_host_params* hostParams = nullptr;
+
+    // The MPC's page (melodee.screen/1). Its edits go out through `outgoing` (a bit a row, two words for 72 rows: the
+    // value goes to the host at the next process or flush), its buttons through `presses` (Press bits), played at the
+    // first frame of the next block if no more than half a second of audio was rendered since (pressFrame, framesDone).
+    const melodee_screen_host_t* hostScreen = nullptr;
+    // hdslaveOS 0.11's screen host (melodee.screen-host/2): redraw() and keys(). Through keys() the page takes ERASE
+    // while it has something to remove (a held Drone, latched keys on KEYS): hdslaveOS keeps Shift+Push for Back.
+    const melodee_screen_host_2_t* hostScreen2 = nullptr;
+    uint32_t keysOffered = 0;
+    PageState pageState;
+    Screen screen { values, pageState };
+    std::atomic<uint64_t> outgoing[2] {};
+    std::atomic<uint32_t> presses { 0 };
+    std::atomic<int64_t> pressFrame { -1 }, framesDone { 0 };
+    std::atomic<bool> valuesStale { false }; // the engine moved a value (a key latch's Chord): the host reads them again
+    // Audio thread: PLAY's C4 audition and when it lets go; what was published last.
+    int64_t auditionOffAt = -1;
+    float level = 0.0f;
+    bool valuesMoved = false; // a value came in an event: the page shows it
+    struct Published
+    {
+        int step = -1, clock = -1, meter = -1;
+        uint32_t plates = 0, slots = 0, triggers = 0;
+        bool drone = false, sounding = false, sequencing = false, playing = false;
+        float bpm = 0.0f;
+    } published;
+    // Main thread: the page animates while the song plays, and for screenRestMs after an input, a pot move or a note.
+    uint64_t screenBusyMs = 0;
+    bool screenTouched = true;
+    int16_t shownPots[3] = { -1, -1, -1 };
+    uint32_t seenTriggers = 0;
+
+    // The SP-16's page (org.sixteen.screen/2, and /1 for hosts that only know it), on DriftOS. Its edits go to the host
+    // through `queue` (main thread writes, process or flush reads): each value inside its own gesture, an XY drag's two
+    // inside one pair of gestures that stays open until the finger lets go. The encoders' pages (clap.remote-controls)
+    // are offered only to a host of org.sixteen.screen-host/2: elsewhere (the MPC) the parameter modules stand.
+    const sixteen_host_screen_t* hostScreen16 = nullptr;
+    const clap_host_remote_controls* hostRemote = nullptr;
+    const clap_host_state* hostState = nullptr;
+    ScreenSp16 screen16 { values, pageState };
+    std::atomic<bool> redraw16Asked { false };
+    struct ScreenEvent
+    {
+        uint16_t type; // CLAP_EVENT_PARAM_GESTURE_BEGIN, _VALUE, _GESTURE_END
+        uint32_t id;
+        float value;
+    };
+    static constexpr uint32_t queueSize = 256;
+    ScreenEvent queue[queueSize] {};
+    std::atomic<uint32_t> queueWrite { 0 }, queueRead { 0 };
+    bool dragOpen = false;    // main thread: the XY drag's gestures are open
+    bool dragDeferred = false; // main thread: a value of the open drag waited outside the queue
+    bool sp16Unsaved = false; // main thread: a page edit the host's state has not been told of (mark_dirty)
 };
+constexpr uint64_t screenRestMs = 4000;
 
 Plugin& of (const clap_plugin* p) { return *static_cast<Plugin*> (p->plugin_data); }
 
@@ -72,6 +151,102 @@ void textMoved (Plugin& p, uint32_t id)
     if (p.host != nullptr && p.host->request_callback != nullptr)
         p.host->request_callback (p.host);
 }
+
+// Asks the host for a paint (any thread); `flags` MELODEE_SCREEN_RUN when a block should run too.
+void redraw (Plugin& p, uint32_t flags)
+{
+    if (p.hostScreen2 != nullptr)
+        p.hostScreen2->redraw (p.host, flags);
+    else if (p.hostScreen != nullptr)
+        p.hostScreen->redraw (p.host, flags);
+}
+// The printed buttons the page takes now (hdslaveOS's keys()): ERASE while there is a Drone to let go or keys to clear.
+void offerKeys (Plugin& p)
+{
+    if (p.hostScreen2 == nullptr)
+        return;
+    const uint32_t keys = p.screen.takesErase() ? (uint32_t) MELODEE_SCREEN_KEY_ERASE : 0u;
+    if (keys != p.keysOffered)
+        p.keysOffered = keys, p.hostScreen2->keys (p.host, keys);
+}
+
+// The SP-16 page is asked to draw (any thread), once until it has: the fences keep either side from missing the other.
+void askRedraw16 (Plugin& p)
+{
+    std::atomic_thread_fence (std::memory_order_seq_cst);
+    if (p.hostScreen16 != nullptr && ! p.redraw16Asked.exchange (true, std::memory_order_relaxed))
+        p.hostScreen16->request_redraw (p.host);
+}
+void clearRedraw16 (Plugin& p)
+{
+    p.redraw16Asked.store (false, std::memory_order_relaxed);
+    std::atomic_thread_fence (std::memory_order_seq_cst);
+}
+
+// The values the pages set, told to the host (so its copy, its automation and its knobs follow): the SP-16 page's
+// queue first, in order, then the MPC page's rows. What the host refuses waits for the next call, which is asked for.
+// With no queue (a flush may come without one) everything waits.
+void tellHost (Plugin& p, const clap_output_events* out)
+{
+    if (out == nullptr)
+        return;
+    bool refused = false;
+    uint32_t r = p.queueRead.load (std::memory_order_relaxed);
+    for (const uint32_t w = p.queueWrite.load (std::memory_order_acquire); r != w; ++r)
+    {
+        const auto& ev = p.queue[r % Plugin::queueSize];
+        bool ok;
+        if (ev.type == CLAP_EVENT_PARAM_VALUE)
+        {
+            clap_event_param_value e {};
+            e.header = { sizeof (e), 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, 0 };
+            e.param_id = ev.id;
+            e.note_id = e.port_index = e.channel = e.key = -1;
+            e.value = ev.value;
+            ok = out->try_push (out, &e.header);
+        }
+        else
+        {
+            clap_event_param_gesture g {};
+            g.header = { sizeof (g), 0, CLAP_CORE_EVENT_SPACE_ID, ev.type, 0 };
+            g.param_id = ev.id;
+            ok = out->try_push (out, &g.header);
+        }
+        if (! ok)
+        {
+            refused = true; // the rest waits, in order
+            break;
+        }
+    }
+    p.queueRead.store (r, std::memory_order_release);
+    for (int word = 0; word < 2 && ! refused; ++word)
+    {
+        if (p.outgoing[word].load (std::memory_order_relaxed) == 0)
+            continue;
+        uint64_t rows = p.outgoing[word].exchange (0, std::memory_order_acquire);
+        for (uint32_t i = 0; rows != 0; ++i, rows >>= 1)
+        {
+            if ((rows & 1u) == 0)
+                continue;
+            const uint32_t index = (uint32_t) word * 64u + i;
+            clap_event_param_value e {};
+            e.header = { sizeof (e), 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, 0 };
+            e.param_id = paramTable[index].id;
+            e.note_id = e.port_index = e.channel = e.key = -1;
+            e.value = p.values[index].load (std::memory_order_relaxed);
+            if (! out->try_push (out, &e.header))
+                p.outgoing[word].fetch_or (1ull << i, std::memory_order_relaxed), refused = true;
+        }
+    }
+    if (refused && p.host != nullptr)
+    {
+        if (p.active && p.host->request_process != nullptr)
+            p.host->request_process (p.host);
+        else if (! p.active && p.hostParams != nullptr && p.hostParams->request_flush != nullptr)
+            p.hostParams->request_flush (p.host);
+    }
+}
+void markOutgoing (Plugin& p, int index) { p.outgoing[index / 64].fetch_or (1ull << (index % 64), std::memory_order_release); }
 
 // Parameters --------------------------------------------------------------------------------------------------
 
@@ -144,7 +319,7 @@ void handle (Plugin& p, const clap_event_header* e)
             p.applied[index] = value;
             p.engine.set (info.id, value);
             if (moved)
-                textMoved (p, info.id);
+                textMoved (p, info.id), p.valuesMoved = true;
             break;
         }
         case CLAP_EVENT_NOTE_ON:
@@ -186,9 +361,10 @@ void handle (Plugin& p, const clap_event_header* e)
     }
 }
 
-void paramsFlush (const clap_plugin* plugin, const clap_input_events* in, const clap_output_events*)
+void paramsFlush (const clap_plugin* plugin, const clap_input_events* in, const clap_output_events* out)
 {
     auto& p = of (plugin);
+    tellHost (p, out);
     const uint32_t count = in != nullptr ? in->size (in) : 0;
     for (uint32_t i = 0; i < count; ++i)
     {
@@ -211,6 +387,8 @@ void paramsFlush (const clap_plugin* plugin, const clap_input_events* in, const 
             textMoved (p, v->param_id);
         }
     }
+    if (count != 0) // the pages show what came in
+        redraw (p, 0), askRedraw16 (p);
     // A flush that started Echelon's own clock asks for the next block, as a process call does: a host that flushes while
     // not processing would otherwise leave it waiting.
     if (p.active && p.engine.needsProcess() && p.host != nullptr && p.host->request_process != nullptr)
@@ -281,6 +459,10 @@ void setAll (Plugin& p, const float* values)
     p.loadCount.store (count + 2, std::memory_order_release); // even: whole, and settled by the block that takes it
     LOAD_POINT (p, 4);
     p.mainChanged.store (true, std::memory_order_release);
+    // A load cancels what the page pressed and has not played yet, and its copy's Undo (the plan, "Navigation").
+    p.presses.store (0, std::memory_order_relaxed);
+    p.screen.loaded();
+    p.screen16.loaded();
     if (! p.active) // not processing: the engine takes them now, settled; otherwise at the next block
     {
         for (uint32_t i = 0; i < paramCount; ++i)
@@ -292,6 +474,8 @@ void setAll (Plugin& p, const float* values)
     p.textStale.store (true, std::memory_order_release);
     if (p.host != nullptr && p.host->request_callback != nullptr)
         p.host->request_callback (p.host);
+    redraw (p, 0);
+    askRedraw16 (p);
     LOAD_POINT (p, 5);
 }
 
@@ -422,6 +606,29 @@ bool pluginInit (const clap_plugin* plugin)
     p.engine.recalled();
     p.engine.settle();
     p.hostParams = static_cast<const clap_host_params*> (p.host->get_extension (p.host, CLAP_EXT_PARAMS));
+    p.hostScreen2 = static_cast<const melodee_screen_host_2_t*> (p.host->get_extension (p.host, MELODEE_SCREEN_CLAP_HOST_2));
+    if (p.hostScreen2 != nullptr && (p.hostScreen2->redraw == nullptr || p.hostScreen2->keys == nullptr))
+        p.hostScreen2 = nullptr;
+    // sample.screen-host/1 is laid out as host 2 (redraw, then keys, which may be NULL: no printed buttons handed over).
+    const auto* sampleHost = p.hostScreen2 == nullptr
+                                 ? static_cast<const melodee_screen_host_2_t*> (p.host->get_extension (p.host, "sample.screen-host/1"))
+                                 : nullptr;
+    if (sampleHost != nullptr && sampleHost->redraw != nullptr && sampleHost->keys != nullptr)
+        p.hostScreen2 = sampleHost;
+    if (p.hostScreen2 == nullptr)
+        p.hostScreen = static_cast<const melodee_screen_host_t*> (p.host->get_extension (p.host, MELODEE_SCREEN_CLAP_HOST));
+    if (p.hostScreen2 == nullptr && p.hostScreen == nullptr)
+        p.hostScreen = static_cast<const melodee_screen_host_t*> (p.host->get_extension (p.host, "sample.screen-host/1"));
+    p.screen.eraseOffered (p.hostScreen2 != nullptr);
+    const auto* screen16 = static_cast<const sixteen_host_screen_t*> (p.host->get_extension (p.host, SIXTEEN_EXT_SCREEN_HOST));
+    if (screen16 != nullptr && screen16->struct_size >= offsetof (sixteen_host_screen_t, request_redraw) + sizeof (screen16->request_redraw)
+        && screen16->version >= SIXTEEN_SCREEN_VERSION && screen16->request_redraw != nullptr)
+        p.hostScreen16 = screen16;
+    p.hostRemote = static_cast<const clap_host_remote_controls*> (p.host->get_extension (p.host, CLAP_EXT_REMOTE_CONTROLS));
+    if (p.hostRemote == nullptr)
+        p.hostRemote = static_cast<const clap_host_remote_controls*> (p.host->get_extension (p.host, CLAP_EXT_REMOTE_CONTROLS_COMPAT));
+    p.hostState = static_cast<const clap_host_state*> (p.host->get_extension (p.host, CLAP_EXT_STATE));
+    padsJson();
     return true;
 }
 
@@ -436,6 +643,11 @@ bool pluginActivate (const clap_plugin* plugin, double rate, uint32_t, uint32_t 
 {
     auto& p = of (plugin);
     p.engine.prepare (rate, maxFrames);
+    // The frame count starts again: no press of the old count plays on the new one.
+    p.presses.store (0, std::memory_order_relaxed);
+    p.pressFrame.store (-1, std::memory_order_relaxed);
+    p.framesDone.store (0, std::memory_order_relaxed);
+    p.auditionOffAt = -1;
     p.active = true;
     return true;
 }
@@ -465,6 +677,122 @@ struct FlushDenormals
 #endif
 };
 
+// The page's presses, at the block's first frame. Their age counts frames rendered since the page pressed (half a second
+// at most); a host asleep in between rendered none, so a press made while it slept still plays at its next block.
+void playPresses (Plugin& p, int64_t blockStart, uint32_t bits, int64_t pressed, const clap_output_events* out)
+{
+    if (p.auditionOffAt >= 0 && blockStart >= p.auditionOffAt) // PLAY's C4 lets go
+        p.engine.noteOff (initRootNote, 15, -2), p.auditionOffAt = -1;
+    // A frame of -1 with bits: the previous block took the frame between its store and the bit's (a new press).
+    if (bits == 0 || (pressed >= 0 && blockStart - pressed > (int64_t) (p.engine.sampleRate() * 0.5f)))
+        return;
+    auto has = [bits] (uint32_t press) { return (bits >> press) & 1u; };
+    if (has (Press::droneRelease))
+        p.engine.droneRelease();
+    if (has (Press::clearKeys))
+        p.engine.clearKeys();
+    for (int k = 0; k < 8; ++k)
+        if (has (Press::plate + (uint32_t) k))
+            p.engine.keyPress (k);
+    if (has (Press::previewStop))
+        p.engine.previewStop();
+    if (has (Press::previewPlay))
+        p.engine.previewPlay();
+    if (has (Press::reset))
+        p.engine.sequenceReset();
+    if (has (Press::ping))
+        p.engine.springPing();
+    if (has (Press::droneLatch))
+        p.engine.droneLatch();
+    for (int s = 0; s < 8; ++s)
+        if (has (Press::audition + (uint32_t) s)) // the step as the sequencer plays it; a Rest previews its voice
+        {
+            const int gate = (int) p.applied[paramIndex (ParamId::stepGate (s))];
+            const float pitch = quantizedSemitones (p.applied[paramIndex (ParamId::stepPitch (s))], (int) p.applied[paramIndex (ParamId::quantize)]);
+            p.engine.trigger (gate == 0 ? Gate::voice : (Gate) gate, p.applied[paramIndex (ParamId::stepVelocity (s))], (float) initRootNote + pitch);
+        }
+    if (has (Press::playNote))
+    {
+        if (p.auditionOffAt >= 0)
+            p.engine.noteOff (initRootNote, 15, -2);
+        p.engine.noteOn (initRootNote, 100.0f / 127.0f, 15, -2);
+        p.auditionOffAt = blockStart + (int64_t) (p.engine.sampleRate() * 0.25f);
+    }
+    // A key latched from Mono or Sequence switched Play Mode to Chord (D2): the host hears it as the page's edit.
+    if (p.engine.takePlayModeReport())
+    {
+        const int index = paramIndex (ParamId::playMode);
+        const float chord = (float) PlayMode::chord;
+        p.values[index].store (chord, std::memory_order_relaxed);
+        p.applied[index] = chord;
+        markOutgoing (p, index);
+        tellHost (p, out);
+        p.valuesStale.store (true, std::memory_order_release);
+        if (p.host != nullptr && p.host->request_callback != nullptr)
+            p.host->request_callback (p.host);
+    }
+}
+
+// What the page shows from the audio side, published when it changed (the output's activity in eighths); then the page
+// is asked to draw.
+void publish (Plugin& p, const float* left, const float* right, uint32_t frames, bool hostPlaying, double bpm)
+{
+    float peak = 0.0f;
+    for (uint32_t i = 0; i < frames; ++i)
+        peak = std::max (peak, std::fabs (left[i]));
+    if (right != nullptr)
+        for (uint32_t i = 0; i < frames; ++i)
+            peak = std::max (peak, std::fabs (right[i]));
+    const float fall = std::max (0.0f, 1.0f - (float) frames / (0.25f * p.engine.sampleRate()));
+    p.level = std::max (std::min (peak, 1.0f), p.level * fall);
+    const Engine& e = p.engine;
+    ClockShown clock = ClockShown::none;
+    if (e.sequenceMode())
+    {
+        const bool free = e.knobValue (ParamId::seqSync) >= 0.5f, run = e.knobValue (ParamId::seqRun) >= 0.5f;
+        if (e.previewPlaying())
+            clock = ClockShown::preview;
+        else if (! run)
+            clock = ClockShown::runOff;
+        else if (free)
+            clock = e.sequencePlaying() ? ClockShown::free : ClockShown::stopped;
+        else
+            clock = hostPlaying && e.sequencePlaying() ? ClockShown::hostSync : ClockShown::stopped;
+    }
+    Plugin::Published now;
+    now.step = e.currentStep(), now.clock = (int) clock, now.meter = (int) (p.level * 8.0f + 0.5f);
+    now.plates = e.latchedPlates(), now.slots = e.slotsHeld(), now.triggers = e.triggers();
+    now.drone = e.droneLatched(), now.sounding = e.voiceSounding(), now.sequencing = e.sequencePlaying();
+    now.bpm = (float) bpm, now.playing = hostPlaying;
+    auto& was = p.published;
+    const bool changed = now.step != was.step || now.clock != was.clock || now.meter != was.meter || now.plates != was.plates
+                         || now.slots != was.slots || now.triggers != was.triggers || now.drone != was.drone
+                         || now.sounding != was.sounding || now.sequencing != was.sequencing || now.bpm != was.bpm
+                         || now.playing != was.playing;
+    auto& st = p.pageState;
+    st.level.store (p.level, std::memory_order_relaxed);
+    st.character.store (e.characterShown(), std::memory_order_relaxed);
+    st.f1.store (e.f1OctavesShown(), std::memory_order_relaxed);
+    st.lfo.store (e.lfoValue(), std::memory_order_relaxed);
+    if (changed)
+    {
+        was = now;
+        st.step.store (now.step, std::memory_order_relaxed);
+        st.clock.store (now.clock, std::memory_order_relaxed);
+        st.plates.store (now.plates, std::memory_order_relaxed);
+        st.slots.store (now.slots, std::memory_order_relaxed);
+        st.drone.store (now.drone, std::memory_order_relaxed);
+        st.sounding.store (now.sounding, std::memory_order_relaxed);
+        st.sequencing.store (now.sequencing, std::memory_order_relaxed);
+        st.bpm.store (now.bpm, std::memory_order_relaxed);
+        st.playing.store (now.playing, std::memory_order_relaxed);
+        st.triggers.store (now.triggers, std::memory_order_release);
+    }
+    if (changed || p.valuesMoved)
+        redraw (p, 0), askRedraw16 (p);
+    p.valuesMoved = false;
+}
+
 clap_process_status pluginProcess (const clap_plugin* plugin, const clap_process* process)
 {
     auto& p = of (plugin);
@@ -474,6 +802,16 @@ clap_process_status pluginProcess (const clap_plugin* plugin, const clap_process
         return CLAP_PROCESS_ERROR;
     float* left = process->audio_outputs[0].data32[0];
     float* right = process->audio_outputs[0].channel_count > 1 ? process->audio_outputs[0].data32[1] : nullptr;
+
+    // The page's presses are taken first: the main thread writes a press after the values that go with it, so the values
+    // look below sees those values too (a Push that sets Env Mode to Drone and latches finds Drone set).
+    uint32_t pressBits = 0;
+    int64_t pressedAt = -1;
+    if (p.presses.load (std::memory_order_relaxed) != 0)
+    {
+        pressBits = p.presses.exchange (0, std::memory_order_acquire);
+        pressedAt = p.pressFrame.exchange (-1, std::memory_order_acquire);
+    }
 
     // Values the main thread changed (a state loaded while playing): looked through only when it wrote some. They are
     // taken only if no load was writing while this block read them; otherwise none are, and a later block takes them
@@ -497,20 +835,28 @@ clap_process_status pluginProcess (const clap_plugin* plugin, const clap_process
         }
     }
 
-    // Events at the block's first frame come first, the transport after them.
+    // The values the page set go to the host first, at the frame the engine takes them.
+    tellHost (p, process->out_events);
+
+    // Events at the block's first frame come first, the page's presses after them (as a note on that frame would be),
+    // the transport after both.
     const auto* in = process->in_events;
     const uint32_t count = in != nullptr ? in->size (in) : 0;
     uint32_t next = 0;
     for (; next < count && in->get (in, next)->time == 0; ++next)
         handle (p, in->get (in, next));
+    const int64_t blockStart = p.framesDone.load (std::memory_order_relaxed);
+    playPresses (p, blockStart, pressBits, pressedAt, process->out_events);
+    bool hostPlaying = false;
+    double bpm = 120.0;
     if (const auto* t = process->transport)
     {
         const bool playing = (t->flags & CLAP_TRANSPORT_IS_PLAYING) != 0;
         const bool placed = (t->flags & CLAP_TRANSPORT_HAS_BEATS_TIMELINE) != 0;
-        double bpm = 120.0;
         if ((t->flags & CLAP_TRANSPORT_HAS_TEMPO) && std::isfinite (t->tempo) && t->tempo > 0.0)
             bpm = std::min (std::max (t->tempo, 1.0), 1000.0);
-        p.engine.transport (playing && placed, placed ? (double) t->song_pos_beats / (double) CLAP_BEATTIME_FACTOR : 0.0, bpm, frames);
+        hostPlaying = playing && placed;
+        p.engine.transport (hostPlaying, placed ? (double) t->song_pos_beats / (double) CLAP_BEATTIME_FACTOR : 0.0, bpm, frames);
     }
     else
         p.engine.transport (false, 0.0, 120.0, frames);
@@ -535,6 +881,8 @@ clap_process_status pluginProcess (const clap_plugin* plugin, const clap_process
     }
     for (; next < count; ++next) // events stamped past the block (a host's mistake): applied at its end
         handle (p, in->get (in, next));
+    p.framesDone.store (blockStart + (int64_t) frames, std::memory_order_release);
+    publish (p, left, right, frames, hostPlaying, bpm);
     // The sequence on its own clock with the host standing still: the host's idle gate would let the plug-in sleep
     // between hits (host-facts, "Sleep"), so it asks for the next block.
     if (p.engine.needsProcess() && p.host != nullptr && p.host->request_process != nullptr)
@@ -542,8 +890,368 @@ clap_process_status pluginProcess (const clap_plugin* plugin, const clap_process
     return CLAP_PROCESS_CONTINUE;
 }
 
-const void* pluginExtension (const clap_plugin*, const char* id)
+// The MPC's page (melodee.screen/1) ---------------------------------------------------------------------------
+
+bool screenDraw (const void* plugin, const melodee_screen_frame_t* f)
 {
+    if (plugin == nullptr || f == nullptr || f->pixels == nullptr || f->area != MELODEE_SCREEN_PAGE || f->width != (uint32_t) hdui::width
+        || f->height != (uint32_t) hdui::height || f->stride < f->width)
+        return false;
+    auto& p = of (static_cast<const clap_plugin*> (plugin));
+    hdui::Host h;
+    h.nowMs = f->time_ms;
+    h.accent = 0xff000000u | (f->colour & 0x00ffffffu);
+    h.shift = f->shift != 0;
+    h.playing = f->playing != 0;
+    for (int k = 0; k < 3; ++k)
+        h.pot[k] = f->pots[k], h.engaged[k] = f->pots_live[k] != 0;
+    // Busy (D5): the song playing, a sequence previewing or on its own clock, an input, a pot move or a note (any
+    // trigger the audio side counted); then for screenRestMs more.
+    const int clock = p.pageState.clock.load (std::memory_order_relaxed);
+    const uint32_t triggers = p.pageState.triggers.load (std::memory_order_acquire);
+    bool busy = p.screenTouched || f->redraw_all != 0 || f->playing != 0 || clock == (int) ClockShown::preview
+                || clock == (int) ClockShown::free || triggers != p.seenTriggers;
+    p.seenTriggers = triggers;
+    for (int k = 0; k < 3; ++k)
+        if (f->pots[k] != p.shownPots[k])
+            p.shownPots[k] = f->pots[k], busy = true;
+    p.screenTouched = false;
+    if (busy)
+        p.screenBusyMs = h.nowMs;
+    const bool animating = h.nowMs >= p.screenBusyMs && h.nowMs - p.screenBusyMs < screenRestMs;
+    const bool drew = p.screen.paint (h, animating, f->pixels, (int) f->stride, f->redraw_all != 0);
+    // The next pose while it moves (hdslaveOS keeps painting while the idle instrument sleeps); at rest, none.
+    if (animating)
+        redraw (p, 0);
+    offerKeys (p);
+    return drew;
+}
+
+// Values and presses from the page. The host is told now, on this main-thread call, because it may not run the
+// plug-in soon enough to hear them from process() (hdslaveOS does not run a sleeping instrument).
+void publishEdits (Plugin& p, const hdui::Edits& edits)
+{
+    bool changed = false, pressed = false;
+    for (int i = 0; i < edits.count; ++i)
+    {
+        const auto& edit = edits.list[i];
+        if (edit.press)
+        {
+            if (edit.id < pressBase || edit.id >= pressBase + Press::count)
+                continue;
+            if (edit.id == pressBase + Press::ping)
+                p.screen.pinged();
+            p.pressFrame.store (p.framesDone.load (std::memory_order_relaxed), std::memory_order_relaxed);
+            p.presses.fetch_or (1u << (edit.id - pressBase), std::memory_order_release);
+            pressed = true;
+            continue;
+        }
+        const int index = paramIndex (edit.id);
+        if (index < 0)
+            continue;
+        p.values[index].store (clampParam (paramTable[index], edit.value), std::memory_order_relaxed);
+        markOutgoing (p, index);
+        p.mainChanged.store (true, std::memory_order_release);
+        textMoved (p, edit.id);
+        changed = true;
+    }
+    if (changed && p.hostParams != nullptr)
+    {
+        if (p.hostParams->rescan != nullptr)
+            p.hostParams->rescan (p.host, CLAP_PARAM_RESCAN_VALUES);
+        if (p.hostParams->request_flush != nullptr)
+            p.hostParams->request_flush (p.host);
+    }
+    if ((changed || pressed) && p.host != nullptr && p.host->request_process != nullptr)
+        p.host->request_process (p.host);
+}
+
+bool screenInput (const void* plugin, const melodee_screen_input_t* e)
+{
+    if (plugin == nullptr || e == nullptr || e->kind > MELODEE_SCREEN_ERASE)
+        return false;
+    auto& p = of (static_cast<const clap_plugin*> (plugin));
+    p.screenTouched = true; // the page animates again from its next paint
+    hdui::Edits edits;
+    const bool used = p.screen.input ((hdui::Key) e->kind, e->value, e->shift != 0, edits);
+    publishEdits (p, edits);
+    if (used)
+        redraw (p, edits.count != 0 ? MELODEE_SCREEN_RUN : 0);
+    offerKeys (p);
+    return used;
+}
+
+void screenControls (const void* plugin, uint32_t ids[3])
+{
+    if (plugin == nullptr || ids == nullptr)
+        return;
+    uint32_t chosen[3];
+    of (static_cast<const clap_plugin*> (plugin)).screen.knobs (chosen);
+    for (int k = 0; k < 3; ++k)
+        ids[k] = chosen[k] == hdui::noParam ? MELODEE_SCREEN_NO_CONTROL : chosen[k];
+}
+
+const melodee_screen_t screenExtension { screenDraw, screenInput, screenControls };
+
+// The SP-16's page (org.sixteen.screen/2 and /1), its encoders' pages (clap.remote-controls) ----------------------
+
+// Room left in the queue (main thread).
+uint32_t queueRoom (const Plugin& p)
+{
+    return Plugin::queueSize - (p.queueWrite.load (std::memory_order_relaxed) - p.queueRead.load (std::memory_order_acquire));
+}
+void queueEvent (Plugin& p, uint16_t type, uint32_t id, float value = 0.0f)
+{
+    const uint32_t w = p.queueWrite.load (std::memory_order_relaxed);
+    p.queue[w % Plugin::queueSize] = { type, id, value };
+    p.queueWrite.store (w + 1, std::memory_order_release);
+}
+
+// The host's state is told of a page edit once no drag is open: a drag at its end, any other edit at once. (A host may
+// save only a state marked dirty, and need not count a plug-in's own value reports as a change.)
+void markSp16 (Plugin& p)
+{
+    if (! p.sp16Unsaved || p.dragOpen)
+        return;
+    p.sp16Unsaved = false;
+    if (p.hostState != nullptr && p.hostState->mark_dirty != nullptr)
+        p.hostState->mark_dirty (p.host);
+}
+
+// The SP-16 page's values and presses. A value goes inside its own gesture, Spread and Character inside the XY drag's
+// (opened when it starts, closed after its last value); four places are always kept for the drag's end: its last two
+// values, if the queue had no room for them, and its two ends. With the queue full, a value goes as the MPC page's do
+// (no gesture) and a drag opens no gestures. Active, the host hears the values from the events alone: a rescan would
+// have it read back values its own queued edits have not yet reached (DriftOS's encoders would lose steps). Inactive,
+// it may run no process or flush to hear them, so it is asked to rescan.
+void publishSp16 (Plugin& p, const hdui::Edits& edits, bool dragging)
+{
+    bool changed = false, pressed = false, gestures = false;
+    if (dragging && ! p.dragOpen && queueRoom (p) >= 8)
+    {
+        queueEvent (p, CLAP_EVENT_PARAM_GESTURE_BEGIN, ScreenSp16::dragX);
+        queueEvent (p, CLAP_EVENT_PARAM_GESTURE_BEGIN, ScreenSp16::dragY);
+        p.dragOpen = gestures = true;
+    }
+    for (int i = 0; i < edits.count; ++i)
+    {
+        const auto& edit = edits.list[i];
+        if (edit.press)
+        {
+            if (edit.id < pressBase || edit.id >= pressBase + Press::count)
+                continue;
+            p.pressFrame.store (p.framesDone.load (std::memory_order_relaxed), std::memory_order_relaxed);
+            p.presses.fetch_or (1u << (edit.id - pressBase), std::memory_order_release);
+            pressed = true;
+            continue;
+        }
+        const int index = paramIndex (edit.id);
+        if (index < 0)
+            continue;
+        const float value = clampParam (paramTable[index], edit.value);
+        p.values[index].store (value, std::memory_order_relaxed);
+        p.mainChanged.store (true, std::memory_order_release);
+        textMoved (p, edit.id);
+        const bool inDrag = p.dragOpen && (edit.id == ScreenSp16::dragX || edit.id == ScreenSp16::dragY);
+        const uint32_t kept = p.dragOpen ? 4u : 0u;
+        if (queueRoom (p) >= (inDrag ? 1u : 3u) + kept)
+        {
+            if (! inDrag)
+                queueEvent (p, CLAP_EVENT_PARAM_GESTURE_BEGIN, edit.id);
+            queueEvent (p, CLAP_EVENT_PARAM_VALUE, edit.id, value);
+            if (! inDrag)
+                queueEvent (p, CLAP_EVENT_PARAM_GESTURE_END, edit.id);
+        }
+        else
+        {
+            markOutgoing (p, index);
+            p.dragDeferred |= inDrag;
+        }
+        changed = true;
+    }
+    if (! dragging && p.dragOpen)
+    {
+        // A drag value that waited outside the queue goes inside the gestures, before their ends, not after them.
+        if (p.dragDeferred)
+            for (uint32_t id : { ScreenSp16::dragX, ScreenSp16::dragY })
+            {
+                const int index = paramIndex (id);
+                p.outgoing[index / 64].fetch_and (~(1ull << (index % 64)), std::memory_order_relaxed);
+                queueEvent (p, CLAP_EVENT_PARAM_VALUE, id, p.values[index].load (std::memory_order_relaxed));
+            }
+        queueEvent (p, CLAP_EVENT_PARAM_GESTURE_END, ScreenSp16::dragX);
+        queueEvent (p, CLAP_EVENT_PARAM_GESTURE_END, ScreenSp16::dragY);
+        p.dragOpen = p.dragDeferred = false, gestures = true;
+    }
+    if ((changed || gestures) && p.hostParams != nullptr)
+    {
+        if (changed && ! p.active && p.hostParams->rescan != nullptr)
+            p.hostParams->rescan (p.host, CLAP_PARAM_RESCAN_VALUES);
+        if (p.hostParams->request_flush != nullptr)
+            p.hostParams->request_flush (p.host);
+    }
+    if ((changed || pressed || gestures) && p.host != nullptr && p.host->request_process != nullptr)
+        p.host->request_process (p.host);
+    p.sp16Unsaved |= changed;
+    markSp16 (p);
+}
+
+// After an input: the encoders' pages follow the step and the key picked (changed()), and the host is shown the page
+// the tab is on (suggest_page; version 2 only, version 1 reads knobs()).
+struct Sp16Before
+{
+    uint32_t page;
+    int step, key;
+};
+Sp16Before beforeSp16 (const Plugin& p) { return { p.screen16.pageId(), p.screen16.editStep(), p.screen16.tunedKey() }; }
+void followSp16 (Plugin& p, const Sp16Before& was, bool suggest)
+{
+    if (p.hostScreen16 == nullptr || p.hostRemote == nullptr)
+        return;
+    if ((was.step != p.screen16.editStep() || was.key != p.screen16.tunedKey()) && p.hostRemote->changed != nullptr)
+        p.hostRemote->changed (p.host);
+    if (suggest && was.page != p.screen16.pageId() && p.hostRemote->suggest_page != nullptr)
+        p.hostRemote->suggest_page (p.host, p.screen16.pageId());
+}
+
+bool sp16Touch (const void* plugin, int32_t phase, int32_t x, int32_t y, bool suggest)
+{
+    if (plugin == nullptr)
+        return false;
+    auto& p = of (static_cast<const clap_plugin*> (plugin));
+    const Sp16Before was = beforeSp16 (p);
+    hdui::Edits edits;
+    const bool used = p.screen16.touch ((int) phase, (int) x, (int) y, edits);
+    if (edits.count != 0 || p.screen16.draggingXY() != p.dragOpen)
+        publishSp16 (p, edits, p.screen16.draggingXY());
+    followSp16 (p, was, suggest);
+    if (used)
+        askRedraw16 (p);
+    return used;
+}
+bool sp16Turn (const void* plugin, int32_t delta, bool suggest)
+{
+    if (plugin == nullptr)
+        return false;
+    auto& p = of (static_cast<const clap_plugin*> (plugin));
+    const Sp16Before was = beforeSp16 (p);
+    hdui::Edits edits;
+    const bool used = p.screen16.turn ((int) delta, edits);
+    if (edits.count != 0)
+        publishSp16 (p, edits, p.screen16.draggingXY());
+    followSp16 (p, was, suggest);
+    if (used)
+        askRedraw16 (p);
+    return used;
+}
+bool sp16Push (const void* plugin, bool suggest)
+{
+    if (plugin == nullptr)
+        return false;
+    auto& p = of (static_cast<const clap_plugin*> (plugin));
+    const Sp16Before was = beforeSp16 (p);
+    hdui::Edits edits;
+    const bool used = p.screen16.push (edits);
+    if (edits.count != 0)
+        publishSp16 (p, edits, p.screen16.draggingXY());
+    followSp16 (p, was, suggest);
+    if (used)
+        askRedraw16 (p);
+    return used;
+}
+// The page closes (no TOUCH_UP follows): a drag still open is ended.
+void sp16Close (Plugin& p)
+{
+    p.screen16.close();
+    if (p.dragOpen)
+        publishSp16 (p, hdui::Edits {}, false);
+}
+
+bool sp16PreferredSize (const void*, uint16_t* w, uint16_t* h)
+{
+    if (w == nullptr || h == nullptr)
+        return false;
+    *w = SIXTEEN_SCREEN_DEFAULT_WIDTH, *h = SIXTEEN_SCREEN_DEFAULT_HEIGHT;
+    return true;
+}
+void sp16Open (const void* plugin, uint16_t, uint16_t)
+{
+    if (plugin == nullptr)
+        return;
+    auto& p = of (static_cast<const clap_plugin*> (plugin));
+    p.screen16.open();
+    clearRedraw16 (p);
+    if (p.hostScreen16 != nullptr && p.hostRemote != nullptr && p.hostRemote->suggest_page != nullptr)
+        p.hostRemote->suggest_page (p.host, p.screen16.pageId());
+    askRedraw16 (p);
+}
+void sp16CloseV2 (const void* plugin)
+{
+    if (plugin != nullptr)
+        sp16Close (of (static_cast<const clap_plugin*> (plugin)));
+}
+uint32_t sp16Render (const void* plugin, const sixteen_screen_surface_t* surface, bool force, sixteen_screen_rect_t* dirty, uint32_t maxDirty)
+{
+    if (plugin == nullptr)
+        return 0;
+    auto& p = of (static_cast<const clap_plugin*> (plugin));
+    clearRedraw16 (p); // first: a frame refused below must not leave the request standing, or none is asked again
+    if (surface == nullptr || surface->pixels == nullptr
+        || surface->struct_size < offsetof (sixteen_screen_surface_t, now_ms) + sizeof (surface->now_ms)
+        || surface->version < SIXTEEN_SCREEN_VERSION || surface->stride < surface->width)
+        return 0;
+    const uint32_t n = p.screen16.render (surface->pixels, (int) surface->width, (int) surface->height, (int) surface->stride,
+                                          surface->now_ms, force, dirty, maxDirty);
+    if (p.screen16.animating()) // the next pose while it moves; at rest, none
+        askRedraw16 (p);
+    return n;
+}
+bool sp16TouchV2 (const void* plugin, int32_t phase, int32_t x, int32_t y) { return sp16Touch (plugin, phase, x, y, true); }
+bool sp16TurnV2 (const void* plugin, int32_t delta) { return sp16Turn (plugin, delta, true); }
+bool sp16PushV2 (const void* plugin) { return sp16Push (plugin, true); }
+
+const sixteen_plugin_screen_t sixteenExtension { sizeof (sixteen_plugin_screen_t), SIXTEEN_SCREEN_VERSION, sp16PreferredSize,
+                                                 sp16Open, sp16CloseV2, sp16Render, sp16TouchV2, sp16TurnV2, sp16PushV2 };
+
+// org.sixteen.screen/1, for a host that hosts no version 2: the fixed 780 x 285, rendered every frame it allows.
+void sp16OpenV1 (const void* plugin)
+{
+    if (plugin != nullptr)
+        of (static_cast<const clap_plugin*> (plugin)).screen16.open();
+}
+bool sp16RenderV1 (const void* plugin, const sixteen_screen_surface_v1_t* surface, bool force)
+{
+    if (plugin == nullptr || surface == nullptr || surface->pixels == nullptr || surface->width != SIXTEEN_SCREEN_V1_WIDTH
+        || surface->height != SIXTEEN_SCREEN_V1_HEIGHT || surface->stride < surface->width)
+        return false;
+    return of (static_cast<const clap_plugin*> (plugin)).screen16.renderV1 (surface->pixels, (int) surface->stride, surface->now_ms, force);
+}
+bool sp16TouchV1 (const void* plugin, int32_t phase, int32_t x, int32_t y) { return sp16Touch (plugin, phase, x, y, false); }
+bool sp16TurnV1 (const void* plugin, int32_t delta) { return sp16Turn (plugin, delta, false); }
+bool sp16PushV1 (const void* plugin) { return sp16Push (plugin, false); }
+bool sp16Knobs (const void* plugin, uint32_t ids[SIXTEEN_SCREEN_V1_KNOB_COUNT], char tab[SIXTEEN_SCREEN_V1_TAB_NAME_SIZE])
+{
+    if (plugin == nullptr || ids == nullptr || tab == nullptr)
+        return false;
+    return of (static_cast<const clap_plugin*> (plugin)).screen16.knobs (ids, tab);
+}
+
+const sixteen_plugin_screen_v1_t sixteenV1Extension { sp16OpenV1, sp16CloseV2, sp16RenderV1, sp16TouchV1, sp16TurnV1, sp16PushV1, sp16Knobs };
+
+uint32_t remoteCount (const clap_plugin*) { return ScreenSp16::remotePageCount; }
+bool remoteGet (const clap_plugin* plugin, uint32_t index, clap_remote_controls_page_t* page)
+{
+    return of (plugin).screen16.remotePage (index, page);
+}
+const clap_plugin_remote_controls remoteExtension { remoteCount, remoteGet };
+
+const void* pluginExtension (const clap_plugin* plugin, const char* id)
+{
+    if (std::strcmp (id, MELODEE_SCREEN_CLAP) == 0 || std::strcmp (id, "sample.screen/1") == 0) return &screenExtension;
+    if (std::strcmp (id, SIXTEEN_EXT_SCREEN) == 0) return &sixteenExtension;
+    if (std::strcmp (id, SIXTEEN_EXT_SCREEN_V1) == 0) return &sixteenV1Extension;
+    if (std::strcmp (id, CLAP_EXT_REMOTE_CONTROLS) == 0 || std::strcmp (id, CLAP_EXT_REMOTE_CONTROLS_COMPAT) == 0)
+        return of (plugin).hostScreen16 != nullptr ? &remoteExtension : nullptr;
     if (std::strcmp (id, CLAP_EXT_PARAMS) == 0) return &paramsExtension;
     if (std::strcmp (id, CLAP_EXT_STATE) == 0) return &stateExtension;
     if (std::strcmp (id, CLAP_EXT_AUDIO_PORTS) == 0) return &audioExtension;
@@ -559,6 +1267,14 @@ void pluginMainThread (const clap_plugin* plugin)
     auto& p = of (plugin);
     if (p.textStale.exchange (false, std::memory_order_acquire) && p.hostParams != nullptr && p.hostParams->rescan != nullptr)
         p.hostParams->rescan (p.host, CLAP_PARAM_RESCAN_TEXT);
+    if (p.valuesStale.exchange (false, std::memory_order_acquire))
+    {
+        // The audio side moved a value (a key plate put Play Mode on Chord): the host shows it, and saves it.
+        if (p.hostParams != nullptr && p.hostParams->rescan != nullptr)
+            p.hostParams->rescan (p.host, CLAP_PARAM_RESCAN_VALUES);
+        if (p.hostState != nullptr && p.hostState->mark_dirty != nullptr)
+            p.hostState->mark_dirty (p.host);
+    }
 }
 
 // Factory -----------------------------------------------------------------------------------------------------
