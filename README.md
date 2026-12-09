@@ -72,15 +72,24 @@ draws it (its prose gives the other order; the plan follows the diagram).
 - **MIDI**: notes from the CLAP and MIDI dialects, pitch bend ±2 semitones, the mod wheel, CC 120, 121 and 123.
 - **Presets**: Init, Folded Stack, Metal Rhythm, Reed Chord, Step CV Sweep, Spring Drone, Noise Comb.
 
+A check against the manual and a recorded demo of the hardware (2026-12-09) found four places where Phase 1
+departs from it, and Phase 2 changes them: on the inharmonic models Spread will set one interval between
+neighbouring oscillators; the filters and the Spring Return will be able to sustain a tone of their own; Drone will
+hold the VCA open while the envelope keeps moving Filter 1; the percussion's pitch will fall further and slower.
+
 ## Documented and inferred
 
 From the manual ([Quadrantid Swarm User Manual v2, printed pages 3–7](https://www.rawvoltage.wien/pdf-attachments/swarm%20manual%20online%20v2.pdf#page=2)):
-the eight models and their Character functions, Mono Spread, the separate percussion source and its decay, the
-filter pair, the envelope modes and the Drone, the eight touch keys, the spring with its return, the step controls,
-and the signal-flow diagram.
+the eight models, their waveforms (Organ sines; Reed eight pairs, the second slightly detuned; Metal sines with a
+ninth modulating them; Noise digital pitched noise) and their Character functions, Mono Spread (harmonic on Organ
+and Strings, inharmonic on the others), the separate percussion source and its decay, the filter pair, the AD and AR
+envelope, the eight touch keys, the spring with its return, the step controls, and the signal-flow diagram (the
+panel agrees with it: VCA OUT feeds the spring's input). The manual's envelope has no Drone mode: there a drone is
+a patch that holds the VCA open with a constant voltage.
 
-Inferred or chosen for the prototype (none of these is from the hardware): every waveform and fold curve; the Spread
-tables and its ±30-cent beating zone; Metal's √2 modulator and index; Noise's 127-step register clocked at 127 × the
+Inferred or chosen for the prototype (none of these is from the hardware): Drone as an Env Mode that latches the
+envelope; Reed's waveform (triangles; the manual gives none) and every fold curve; the Spread tables and its
+±30-cent beating zone; Metal's √2 modulator and index; Noise's 127-step register clocked at 127 × the
 note's pitch, and its 0.25–12 ms comb (feedback 0.78); the percussion's waveform; the filters (state-variable, 12 dB,
 Q up to 50) and every range (cutoff 20 Hz–20 kHz, Attack 0.5 ms–10 s, Release 5 ms–20 s, Perc Decay 10 ms–2 s,
 Spring Decay 0.3–8 s, Spring Tone 1–12 kHz, Glide 5 ms–2 s); the spring's topology and lengths; the mixer drive;
