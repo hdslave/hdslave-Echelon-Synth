@@ -1,8 +1,7 @@
 // Echelon's parameters: one table for the CLAP side (names, ranges, text) and the engine (what a knob means).
 // Ids follow the v1 contract in ../Plans/echelon-synth-plan.md ("v1 Parameter Contract"): id = the row's place in that
-// table, 72 in all. Phase 1 exposes the 63 the sound prototype uses; ids 39-47 (the sequencer's clock, timing and
-// pattern triples) are kept free for Phase 2. Ids are fixed forever once released: a saved project keeps its values by
-// id.
+// table, 72 in all, every one exposed since 0.3.0 (0.1.0 and 0.2.0 exposed 63, without the sequencer's ids 39-47).
+// Ids are fixed forever once released: a saved project keeps its values by id.
 #pragma once
 
 #include <cmath>
@@ -13,7 +12,7 @@
 #include <strings.h>
 
 #ifndef ECHELON_VERSION
-#define ECHELON_VERSION "0.2.0"
+#define ECHELON_VERSION "0.3.0"
 #endif
 
 namespace echelon
@@ -35,9 +34,9 @@ enum : uint32_t
     lfoToSpread, lfoToCharacter, envToSpread,            // 11 Echelon Mod
     springMix, springReturn, springWidth,                // 12 Spring
     springTone, springDecay, output,                     // 13 Spring & Output
-    seqRun, seqRate, clockDiv,                           // 14 Sequencer Clock (Phase 2: reserved)
-    seqSync, swing, chance,                              // 15 Sequencer Timing (Phase 2: reserved)
-    length, direction, quantize,                         // 16 Sequencer Pattern (Phase 2: reserved)
+    seqRun, seqRate, clockDiv,                           // 14 Sequencer Clock
+    seqSync, swing, chance,                              // 15 Sequencer Timing
+    length, direction, quantize,                         // 16 Sequencer Pattern
     step1Pitch, step1Gate, step1Velocity,                // Steps 1-8
     step2Pitch, step2Gate, step2Velocity,
     step3Pitch, step3Gate, step3Velocity,
@@ -57,7 +56,8 @@ static_assert (ParamId::count == 72, "the v1 contract has 72 ids");
 enum class Kind : uint8_t { continuous, integer, choice };
 // How a value reads.
 enum class Unit : uint8_t { percent, bipolar, semitones, cutoffHz, attackTime, releaseTime, glideTime, percDecayTime,
-                            lfoRate, springTone, springDecay, outputDb, velocity, character, choice, spread };
+                            lfoRate, springTone, springDecay, outputDb, velocity, character, choice, spread, stepPitch, bpm,
+                            steps };
 
 struct Param
 {
@@ -117,11 +117,11 @@ constexpr float envToF1Octaves = 7.0f, lfoToF2Octaves = 5.0f, lfoToPitchSemitone
 constexpr float stepPitchRange = 24.0f; // a step's (and a key plate's) pitch: +-24 semitones from the root
 constexpr int initRootNote = 60;        // the root before any note: MIDI 60 plus Tune
 
-inline const char* const playModeChoices[] = { "Mono", "Chord" }; // Phase 2 appends "Sequence"
-// The contract's eight models in their fixed order. Phase 1 builds Organ, Reed, Metal and Noise (the user's decision D4,
-// 2026-12-08); until Phase 2 the other four play Organ and say so.
-inline const char* const modelChoices[] = { "Organ", "Strings (soon)", "Drone (soon)", "Reed", "Metal", "Chiptune (soon)", "Grain (soon)", "Noise" };
-inline const char* const modelNames[] = { "Organ", "Strings", "Drone", "Reed", "Metal", "Chiptune", "Grain", "Noise" };
+inline const char* const playModeChoices[] = { "Mono", "Chord", "Sequence" };
+enum class PlayMode : uint8_t { mono, chord, sequence };
+// The contract's eight models in their fixed order. Phase 1 built Organ, Reed, Metal and Noise (the user's decision D4,
+// 2026-12-08), the other four playing Organ under "(soon)" names; 0.3.0 builds all eight.
+inline const char* const modelChoices[] = { "Organ", "Strings", "Drone", "Reed", "Metal", "Chiptune", "Grain", "Noise" };
 enum class Model : uint8_t { organ, strings, drone, reed, metal, chiptune, grain, noise };
 inline const char* const f1ModeChoices[] = { "LP", "HP" };
 inline const char* const envModeChoices[] = { "AD", "AR", "Drone" };
@@ -133,11 +133,59 @@ inline const char* const lfoSyncChoices[] = { "Free", "Host Sync" };
 inline const char* const gateChoices[] = { "Rest", "Voice", "Perc", "Both" };
 enum class Gate : uint8_t { rest, voice, perc, both };
 
+// The sequencer (the plan, "Modulation, Step CV & Sequencer"). Seq Rate is the tempo of Echelon's own clock in Free
+// sync. Host sync follows the host's place while it plays; a preview while it stands still runs at the host's tempo.
+inline const char* const seqRunChoices[] = { "Off", "On" };
+constexpr float seqRateLowBpm = 30.0f, seqRateHighBpm = 300.0f;
+// A step's length in quarter notes, slowest first (the same list as Anvil's Clock Div).
+inline const char* const clockDivChoices[] = { "1/2", "1/4", "1/4T", "1/8", "1/8T", "1/16", "1/16T", "1/32", "1/32T", "1/64" };
+constexpr double clockDivBeats[] = { 2.0, 1.0, 2.0 / 3.0, 0.5, 1.0 / 3.0, 0.25, 1.0 / 6.0, 0.125, 1.0 / 12.0, 0.0625 };
+static_assert (sizeof (clockDivBeats) / sizeof (clockDivBeats[0]) == sizeof (clockDivChoices) / sizeof (clockDivChoices[0]), "a length a choice");
+inline const char* const seqSyncChoices[] = { "Host", "Free" };
+inline const char* const directionChoices[] = { "Forward", "Reverse", "Ping-Pong", "Random" };
+inline const char* const quantizeChoices[] = { "Off", "Semitones", "Major", "Minor", "Minor Pent", "Phrygian", "Fifths", "Octaves" };
+struct QuantizeScale { uint8_t count; uint8_t notes[7]; };
+inline constexpr QuantizeScale quantizeScales[] = {
+    { 0, {} }, { 12, {} }, { 7, { 0, 2, 4, 5, 7, 9, 11 } }, { 7, { 0, 2, 3, 5, 7, 8, 10 } }, { 5, { 0, 3, 5, 7, 10 } },
+    { 7, { 0, 1, 3, 5, 7, 8, 10 } }, { 2, { 0, 7 } }, { 1, { 0 } },
+};
+static_assert (sizeof (quantizeScales) / sizeof (quantizeScales[0]) == sizeof (quantizeChoices) / sizeof (quantizeChoices[0]), "a scale a choice");
+// A step's pitch (semitones from the root) as the sequencer plays it: snapped to the scale's nearest note, a tie going
+// up; Off leaves it as it is. Keys and Step CV read the raw pitch (the plan, "Eight independently tuned keys").
+inline float quantizedSemitones (float semis, int quantize)
+{
+    if (quantize <= 0)
+        return semis;
+    if (quantize == 1)
+        return std::floor (semis + 0.5f);
+    const QuantizeScale& scale = quantizeScales[quantize > 7 ? 7 : quantize];
+    const float octave = std::floor (semis / 12.0f), within = semis - 12.0f * octave;
+    float best = 12.0f; // the next octave's root
+    for (int i = 0; i < scale.count; ++i)
+        if (std::fabs (within - scale.notes[i]) < std::fabs (within - best)
+            || (std::fabs (within - scale.notes[i]) == std::fabs (within - best) && scale.notes[i] > best))
+            best = scale.notes[i];
+    return 12.0f * octave + best;
+}
+// In Sequence a note auditions a step, as the MPC drum map lays the pads out (the plan, "MPC Drum Map"): 16 keys a bank
+// from note 36, pads 1-8 steps 1-8 and pads 9-16 again, each bank an octave (banks -2 to +3).
+constexpr int firstStepNote = 36, padSlots = 16, lowestPadBank = -2, highestPadBank = 3;
+struct PadKey { int step; int bank; };
+constexpr PadKey padOf (int key)
+{
+    const int from = key - firstStepNote;
+    const int bank = from >= 0 ? from / padSlots : -((-from + padSlots - 1) / padSlots);
+    return { (from - bank * padSlots) & 7, bank < lowestPadBank ? lowestPadBank : bank > highestPadBank ? highestPadBank : bank };
+}
+static_assert (padOf (36).step == 0 && padOf (36).bank == 0 && padOf (44).step == 0 && padOf (51).step == 7 && padOf (52).bank == 1
+                   && padOf (35).step == 7 && padOf (35).bank == -1 && padOf (0).bank == -2 && padOf (127).bank == 3,
+               "the pads' steps and banks");
+
 // The other values a parameter's text depends on: Character reads as the model's function, Spread as a share or an
 // interval, LFO Rate as Hz or a note value.
 struct TextContext
 {
-    float model = 0.0f, lfoSync = 0.0f;
+    float model = 0.0f, lfoSync = 0.0f, lfoShape = 0.0f, quantize = 0.0f;
 };
 // Spread on the six inharmonic models (all but Organ and Strings) is one interval between neighbouring slots, from
 // unison to this many semitones at full (L1, 2026-12-09); on Organ and Strings it opens into the harmonics.
@@ -160,7 +208,7 @@ using P = Param;
 #define INT(id, name, module, lo, hi, def, unit) P { ParamId::id, name, module, lo, hi, def, Kind::integer, Unit::unit, nullptr }
 #define CHOICE(id, name, module, list, def) P { ParamId::id, name, module, 0.0f, (float) (sizeof (list) / sizeof (list[0]) - 1), def, Kind::choice, Unit::choice, list }
 #define STEP(n, pitch)                                                                                                     \
-    CONT (step##n##Pitch, "Step " #n " Pitch", "Steps", -stepPitchRange, stepPitchRange, pitch, semitones),               \
+    CONT (step##n##Pitch, "Step " #n " Pitch", "Steps", -stepPitchRange, stepPitchRange, pitch, stepPitch),               \
     CHOICE (step##n##Gate, "Step " #n " Gate Type", "Steps", gateChoices, 1.0f),                                          \
     CONT (step##n##Velocity, "Step " #n " Velocity", "Steps", 0.0f, 1.0f, 100.0f / 127.0f, velocity)
 
@@ -205,6 +253,15 @@ inline constexpr Param paramTable[] = {
     CONT (springTone, "Spring Tone", "Spring & Output", 0.0f, 1.0f, 0.5f, springTone),
     CONT (springDecay, "Spring Decay", "Spring & Output", 0.0f, 1.0f, 0.4f, springDecay),
     CONT (output, "Output", "Spring & Output", 0.0f, 1.0f, 0.707107f, outputDb),
+    CHOICE (seqRun, "Seq Run", "Sequencer Clock", seqRunChoices, 0.0f),
+    CONT (seqRate, "Seq Rate", "Sequencer Clock", seqRateLowBpm, seqRateHighBpm, 120.0f, bpm),
+    CHOICE (clockDiv, "Clock Div", "Sequencer Clock", clockDivChoices, 5.0f),
+    CHOICE (seqSync, "Seq Sync", "Sequencer Timing", seqSyncChoices, 0.0f),
+    CONT (swing, "Swing", "Sequencer Timing", 0.5f, 0.75f, 0.5f, percent),
+    CONT (chance, "Chance", "Sequencer Timing", 0.0f, 1.0f, 1.0f, percent),
+    INT (length, "Length", "Sequencer Pattern", 1.0f, 8.0f, 8.0f, steps),
+    CHOICE (direction, "Direction", "Sequencer Pattern", directionChoices, 0.0f),
+    CHOICE (quantize, "Quantize", "Sequencer Pattern", quantizeChoices, 0.0f),
     // The eight steps: pitches 0, 2, 4, 5, 7, 9, 11 and 12 semitones over the root, so key plates 1, 3 and 5 make a
     // major triad on the first visit (the plan, "First sound on an empty track").
     STEP (1, 0.0f), STEP (2, 2.0f), STEP (3, 4.0f), STEP (4, 5.0f), STEP (5, 7.0f), STEP (6, 9.0f), STEP (7, 11.0f), STEP (8, 12.0f),
@@ -216,7 +273,15 @@ inline constexpr Param paramTable[] = {
 
 constexpr uint32_t paramCount = sizeof (paramTable) / sizeof (paramTable[0]);
 static_assert (paramCount % 3 == 0, "hdslaveOS lists parameters in rows of three");
-static_assert (paramCount == 63, "Phase 1: groups 1-13 and the eight step triples");
+static_assert (paramCount == ParamId::count, "every id of the v1 contract: 16 groups and 8 step triples");
+constexpr bool idsInOrder()
+{
+    for (uint32_t i = 0; i < paramCount; ++i)
+        if (paramTable[i].id != i)
+            return false;
+    return true;
+}
+static_assert (idsInOrder(), "the table lists the ids in the contract's order, one row an id");
 
 // The table's row for an id.
 struct IndexOfId
@@ -276,6 +341,14 @@ inline void formatParam (const Param& p, float v, char* text, uint32_t size, con
             if (p.kind == Kind::integer) std::snprintf (text, size, "%+d st", (int) v);
             else std::snprintf (text, size, "%+.1f st", v);
             break;
+        case Unit::stepPitch: // with Quantize on, the snapped pitch the sequencer plays follows the raw one
+            if (context.quantize >= 0.5f)
+                std::snprintf (text, size, "%+.1f st (%+.0f)", v, quantizedSemitones (v, (int) context.quantize));
+            else
+                std::snprintf (text, size, "%+.1f st", v);
+            break;
+        case Unit::bpm: std::snprintf (text, size, "%.1f BPM", v); break;
+        case Unit::steps: std::snprintf (text, size, "%d steps", (int) v); break;
         case Unit::cutoffHz: hz (cutoffHz (v)); break;
         case Unit::attackTime: time (timeOf (attackRange, v)); break;
         case Unit::releaseTime: time (timeOf (releaseRange, v)); break;
@@ -287,6 +360,13 @@ inline void formatParam (const Param& p, float v, char* text, uint32_t size, con
             break;
         case Unit::lfoRate:
             if (context.lfoSync >= 0.5f) std::snprintf (text, size, "%s", lfoSyncNames[lfoSyncIndex (v)]);
+            else if ((int) context.lfoShape == (int) LfoShape::stepCv) // a step a cycle: the time a step lasts
+            {
+                time (1.0f / lfoHz (v));
+                const size_t used = std::strlen (text);
+                if (used + 1 < size)
+                    std::snprintf (text + used, size - used, "/step");
+            }
             else std::snprintf (text, size, "%.2f Hz", lfoHz (v));
             break;
         case Unit::springTone: hz (springToneHz (v)); break;
@@ -318,9 +398,9 @@ inline bool parseParam (const Param& p, const char* text, float& v)
         for (int i = 0; i < n; ++i)
             if (strcasecmp (text, p.choices[i]) == 0)
                 return v = (float) i, true;
-        if (p.id == ParamId::model)
+        if (p.id == ParamId::model) // 0.1.0 and 0.2.0's names for the four it did not build yet
             for (int i = 0; i < n; ++i)
-                if (strcasecmp (text, modelNames[i]) == 0) // without " (soon)"
+                if (strncasecmp (text, p.choices[i], std::strlen (p.choices[i])) == 0 && strcasecmp (text + std::strlen (p.choices[i]), " (soon)") == 0)
                     return v = (float) i, true;
     }
     if (p.unit == Unit::lfoRate)
@@ -360,7 +440,13 @@ inline bool parseParam (const Param& p, const char* text, float& v)
         case Unit::percDecayTime: v = knobOfTime (percDecayRange, (float) seconds); break;
         case Unit::springDecay: v = knobOfTime (springDecayRange, (float) seconds); break;
         case Unit::glideTime: v = knobOfTime (glideRange, (float) seconds); break;
-        case Unit::lfoRate: v = (float) (std::log (x / lfoHzRange.shortest) / std::log (lfoHzRange.longest / lfoHzRange.shortest)); break;
+        case Unit::lfoRate:
+        {
+            // Hz, or with Step CV a step's time ("250 ms/step", "1.20 s/step"): a step a cycle
+            const double hzValue = std::strstr (end, "/step") != nullptr ? (seconds > 0.0 ? 1.0 / seconds : 0.0) : x;
+            v = (float) (std::log (hzValue / lfoHzRange.shortest) / std::log (lfoHzRange.longest / lfoHzRange.shortest));
+            break;
+        }
         case Unit::outputDb: v = (float) std::sqrt (std::pow (10.0, x / 20.0) / 2.0); break;
         case Unit::velocity: v = (float) (x / 127.0); break;
         case Unit::spread: // "7.06 st" (an inharmonic model's interval) or a share of the knob, "42 %" or "42"

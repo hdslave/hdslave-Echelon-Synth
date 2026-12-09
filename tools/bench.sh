@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 CONTEXT=${DOCKER_CONTEXT:-colima-melodee}
 SECONDS_RUN=${1:-2}
 [ "$#" -gt 0 ] && shift
-MODES=${*:-hot-organ-mono hot-organ-chord hot-reed-mono hot-reed-chord hot-metal-mono hot-metal-chord hot-noise-mono hot-noise-chord typical stopped}
+MODES=${*:-hot-organ-mono hot-organ-chord hot-reed-mono hot-reed-chord hot-metal-mono hot-metal-chord hot-noise-mono hot-noise-chord hot-strings-mono hot-strings-chord hot-drone-mono hot-drone-chord hot-chiptune-mono hot-chiptune-chord hot-grain-mono hot-grain-chord hot-sequence typical stopped}
 docker --context "$CONTEXT" run --rm --platform linux/arm64 -v "$PWD:/work" -w /work melodee-profiler sh -c "
     make -s build/bench >/dev/null
     for mode in $MODES; do

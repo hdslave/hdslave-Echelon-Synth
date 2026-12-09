@@ -1,13 +1,19 @@
 // Echelon's engine on its own: the behaviour the CLAP side cannot reach yet (the panel's presses come with the pages
 // in Phase 3) and what is easier to see from inside: the Drone latch (D1), the key plates (D2), Chord's slots, the
-// Perc-only VCA rule, Spring Ping, the models Phase 1 does not build yet, and the four lineage changes measured on the
-// output: Spread as an interval (L1), the filters' self-oscillation (L2), Drone's hold on the VCA (L3) and the
-// percussion's pitch fall (L4).
+// Perc-only VCA rule, Spring Ping, the eight models, the four lineage changes measured on the output: Spread as an
+// interval (L1), the filters' self-oscillation (L2), Drone's hold on the VCA (L3) and the percussion's pitch fall
+// (L4); and the sequencer (0.3.0): its clock on the host's place and its own, swing, gates, directions, Chance, loops,
+// locates, jitter, the preview's hand-over, Reset, audition, Drone with steps, Copy/Paste/Undo and the random LFO shapes;
+// and the cases a second review found (testSequencerReview).
 #include "engine.h"
+#include "steps.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
+#include <functional>
+#include <set>
 #include <vector>
 
 using namespace echelon;
@@ -324,27 +330,76 @@ void testPing()
     check (c.left == c.right, "Width 0: centred");
 }
 
-// The models Phase 1 does not build yet play Organ's waveform until Phase 2: at unison the same sound to the bit.
-// (Their Spread differs: Strings opens into the harmonics as Organ does, the other three take the interval, L1.)
-void testFallbackModels()
+// The four 0.3.0 models, seen in the harmonics of one Chord voice (one oscillator: a unison stack starts its eight at
+// close but different phases, which thins its upper harmonics) at Character 0 through open filters: Strings a saw (every
+// harmonic, the second at half the first), Drone a triangle (odd harmonics, the third at a ninth), Chiptune a square at
+// 50 % (odd, the third at a third, no offset whatever its width), Grain sine bursts (its level comes and goes). Every
+// model at its extremes stays finite and within 1.
+void holdNote (Run& r, int model, float character, int key = 45, bool chord = false)
 {
-    testName = "fallback models";
-#ifndef ECHELON_UNIT_SANITIZE
-    Run organ;
-    organ.engine.set (ParamId::spread, 0.0f);
-    organ.engine.noteOn (55, 0.8f);
-    organ.play (24000);
-    for (int m : { 1, 2, 5, 6 })
+    if (chord)
+        r.engine.set (ParamId::playMode, 1.0f);
+    r.engine.set (ParamId::model, (float) model);
+    r.engine.set (ParamId::spread, 0.0f);
+    r.engine.set (ParamId::character, character);
+    r.engine.set (ParamId::envToCharacter, 0.0f);
+    r.engine.set (ParamId::lfoToCharacter, 0.0f);
+    r.engine.set (ParamId::mixerDrive, 0.0f);
+    r.engine.set (ParamId::springMix, 0.0f);
+    r.engine.set (ParamId::f1Cutoff, 1.0f);
+    r.engine.set (ParamId::f2Cutoff, 1.0f);
+    r.engine.set (ParamId::envMode, 1.0f);
+    r.engine.noteOn (key, 1.0f);
+    r.play (96000);
+}
+void testModels()
+{
+    testName = "models";
+    const double f = 110.0, rate = 48000.0;
+    auto ratio = [&] (const Run& r, int harmonic) {
+        return toneAt (r.left, 48000, 96000, f * harmonic, rate) / toneAt (r.left, 48000, 96000, f, rate);
+    };
     {
         Run r;
-        r.engine.set (ParamId::spread, 0.0f);
-        r.engine.set (ParamId::model, (float) m);
-        r.engine.noteOn (55, 0.8f);
-        r.play (24000);
-        check (r.left == organ.left, "model %d plays Organ", m);
+        holdNote (r, 1, 0.0f, 45, true);
+        check (std::fabs (ratio (r, 2) - 0.5) < 0.05 && std::fabs (ratio (r, 3) - 1.0 / 3.0) < 0.04, "Strings is a saw (h2 %.3f, h3 %.3f)",
+               ratio (r, 2), ratio (r, 3));
     }
-#endif
-    for (int m : { 0, 3, 4, 7 })
+    {
+        Run r;
+        holdNote (r, 2, 0.0f, 45, true);
+        check (ratio (r, 2) < 0.02 && std::fabs (ratio (r, 3) - 1.0 / 9.0) < 0.02, "Drone is a triangle (h2 %.3f, h3 %.3f)", ratio (r, 2),
+               ratio (r, 3));
+    }
+    {
+        Run r;
+        holdNote (r, 5, 0.0f, 45, true);
+        check (ratio (r, 2) < 0.02 && std::fabs (ratio (r, 3) - 1.0 / 3.0) < 0.04, "Chiptune at Character 0 is a square (h2 %.3f, h3 %.3f)",
+               ratio (r, 2), ratio (r, 3));
+    }
+    {
+        // At full PWM depth the widths swing, and the offset each width would give is taken away (one Chord voice: in a
+        // unison stack the eight offsets, an eighth of the swing apart, would cancel in the sum anyway).
+        Run r, flat;
+        holdNote (r, 5, 1.0f, 45, true);
+        holdNote (flat, 5, 0.0f, 45, true);
+        double mean = 0.0;
+        for (size_t i = 48000; i < 96000; ++i)
+            mean += r.left[i];
+        mean /= 48000.0;
+        check (std::fabs (mean) < 0.01 * r.rms (48000, 96000), "no offset under the swinging widths (mean %.5f, RMS %.4f)", mean,
+               r.rms (48000, 96000));
+        check (r.left != flat.left, "PWM Depth moves the sound");
+    }
+    {
+        Run r;
+        holdNote (r, 6, 0.0f);
+        double lo = 1e9, hi = 0.0;
+        for (size_t at = 48000; at + 240 <= 96000; at += 240)
+            lo = std::min (lo, r.rms (at, at + 240)), hi = std::max (hi, r.rms (at, at + 240));
+        check (hi > 0.01 && hi > 2.0 * lo, "Grain comes in bursts (5 ms RMS from %.4f to %.4f)", lo, hi);
+    }
+    for (int m = 0; m < 8; ++m)
     {
         Run r;
         r.engine.set (ParamId::model, (float) m);
@@ -357,13 +412,25 @@ void testFallbackModels()
             ok &= std::isfinite (x);
         check (ok && r.peak (0) > 0.01f && r.peak (0) <= 1.0f, "model %d at its extremes sounds within 1 (%.3f)", m, r.peak (0));
     }
+    // Each model sounds differently from the others at Init (no two the same to the bit).
+    std::vector<std::vector<float>> outs;
+    for (int m = 0; m < 8; ++m)
+    {
+        Run r;
+        r.engine.set (ParamId::model, (float) m);
+        r.engine.noteOn (55, 0.8f);
+        r.play (12000);
+        for (const auto& o : outs)
+            check (o != r.left, "model %d differs from the ones before it", m);
+        outs.push_back (r.left);
+    }
 }
 
 // The level of each model and of Chord against Mono, for the README (measured, not judged by ear).
 void reportLevels()
 {
     std::printf ("levels (RMS of a held C3 over 0.5-1.5 s, Init otherwise):\n");
-    for (int m : { 0, 3, 4, 7 })
+    for (int m = 0; m < 8; ++m)
         for (int chord = 0; chord < 2; ++chord)
         {
             Run r;
@@ -376,7 +443,7 @@ void reportLevels()
             else
                 r.engine.noteOn (48, 0.8f);
             r.play (72000);
-            std::printf ("  %-6s %-5s %6.1f dBFS\n", modelNames[m], chord ? "Chord" : "Mono", 20.0 * std::log10 (r.rms (24000, 72000) + 1e-12));
+            std::printf ("  %-8s %-5s %6.1f dBFS\n", modelChoices[m], chord ? "Chord" : "Mono", 20.0 * std::log10 (r.rms (24000, 72000) + 1e-12));
         }
 }
 } // namespace
@@ -593,6 +660,697 @@ void testPercFall()
     }
 }
 
+// --- The sequencer (0.3.0) -----------------------------------------------------------------------------------------
+// The engine as a host plays it: each block starts with the host's transport from `place` (none: the host stands
+// still), and every clock is noted with the step it played and whether it sounded.
+struct Song
+{
+    struct Clock
+    {
+        int64_t frame;
+        int step;
+        bool sounded;
+        bool operator== (const Clock& o) const { return frame == o.frame && step == o.step && sounded == o.sounded; }
+    };
+    using Place = std::pair<bool, double>;
+    Run run;
+    double bpm = 120.0;
+    uint32_t block = 128;
+    std::function<Place (int64_t)> place;
+    std::vector<Clock> clocks;
+    explicit Song (double rate = 48000.0) : run (rate) {}
+    Engine& e() { return run.engine; }
+    void play (int64_t frames)
+    {
+        uint32_t seen = run.engine.clocks();
+        while (frames > 0)
+        {
+            const uint32_t n = (uint32_t) std::min<int64_t> (block, frames);
+            const Place p = place ? place ((int64_t) run.now()) : Place { false, 0.0 };
+            run.engine.transport (p.first, p.second, bpm, n);
+            run.play (n);
+            const uint32_t now = run.engine.clocks();
+            if (now - seen > 1)
+                check (false, "one clock a block at most (%u in the block at %zu)", now - seen, run.now() - n);
+            if (now != seen)
+                clocks.push_back ({ run.engine.lastClockFrame(), run.engine.currentStep(), run.engine.lastClockSounded() });
+            seen = now;
+            frames -= n;
+        }
+    }
+    // Play Mode Sequence with Seq Run on, the spring out of the way.
+    void sequence (bool free)
+    {
+        e().set (ParamId::springMix, 0.0f);
+        e().set (ParamId::playMode, 2.0f);
+        e().set (ParamId::seqSync, free ? 1.0f : 0.0f);
+        e().set (ParamId::seqRun, 1.0f);
+    }
+    // The song from the top at this tempo, playing.
+    void fromTop()
+    {
+        const double perFrame = bpm / 60.0 / run.engine.sampleRate();
+        place = [perFrame] (int64_t f) { return Place { true, (double) f * perFrame }; };
+    }
+    std::vector<int> steps() const
+    {
+        std::vector<int> out;
+        for (const auto& c : clocks)
+            out.push_back (c.step);
+        return out;
+    }
+};
+
+bool clocksAt (const Song& s, std::initializer_list<int64_t> frames, std::initializer_list<int> steps)
+{
+    if (s.clocks.size() != frames.size())
+        return false;
+    size_t i = 0;
+    auto st = steps.begin();
+    for (int64_t f : frames)
+    {
+        if (s.clocks[i].frame != f || (st != steps.end() && s.clocks[i].step != *st))
+            return false;
+        ++i;
+        if (st != steps.end())
+            ++st;
+    }
+    return true;
+}
+
+// Free sync: a step every 6000 frames at 120 BPM in sixteenths, from the frame Seq Run goes on; gates of half the
+// swung interval; Seq Rate and Clock Div.
+void testSequencerClock()
+{
+    testName = "sequencer clock";
+    {
+        Song s;
+        s.sequence (true);
+        check (s.e().needsProcess(), "the own clock keeps the plug-in awake");
+        s.play (48001);
+        check (clocksAt (s, { 0, 6000, 12000, 18000, 24000, 30000, 36000, 42000, 48000 }, { 0, 1, 2, 3, 4, 5, 6, 7, 0 }),
+               "steps 1-8 then 1, 6000 frames apart (%zu clocks)", s.clocks.size());
+        bool all = true;
+        for (const auto& c : s.clocks)
+            all &= c.sounded;
+        check (all, "every step sounds at Chance 100 %%");
+    }
+    {
+        // Heard too: with the shortest attack and release the voice holds to 3000, then falls silent.
+        Song s;
+        s.e().set (ParamId::attack, 0.0f);
+        s.e().set (ParamId::decayRelease, 0.0f);
+        s.sequence (true);
+        s.play (2999);
+        check (s.e().stepGateOpen(), "a step's gate is open at 2999");
+        s.play (2);
+        check (! s.e().stepGateOpen(), "and closed by 3000, half the interval");
+        s.play (2999);
+        const double held = s.run.rms (500, 1400), late = s.run.rms (2000, 2900), after = s.run.rms (4000, 5900);
+        check (late > 0.7 * held && after < 0.1 * held, "the voice holds through the gate and lets go after it (%.4f, %.4f, %.4f)", held,
+               late, after);
+    }
+    {
+        // Swing 75 %: the second of each pair three quarters of the way through the pair, each gate half its own interval.
+        Song s;
+        s.e().set (ParamId::swing, 0.75f);
+        s.sequence (true);
+        s.play (4499);
+        const bool longOpen = s.e().stepGateOpen();
+        s.play (2);
+        const bool longShut = ! s.e().stepGateOpen();
+        s.play (10499 - 4501);
+        const bool shortOpen = s.e().stepGateOpen();
+        s.play (2);
+        const bool shortShut = ! s.e().stepGateOpen();
+        s.play (24001 - 10501);
+        check (longOpen && longShut && shortOpen && shortShut, "swung gates: 4500 then 1500 frames");
+        check (clocksAt (s, { 0, 9000, 12000, 21000, 24000 }, {}), "swung clocks at 0, 9000, 12000, 21000, 24000");
+    }
+    {
+        // 90 BPM in eighths: 16000 frames.
+        Song s;
+        s.e().set (ParamId::seqRate, 90.0f);
+        s.e().set (ParamId::clockDiv, 3.0f);
+        s.sequence (true);
+        s.play (32001);
+        check (clocksAt (s, { 0, 16000, 32000 }, { 0, 1, 2 }), "Seq Rate 90, Clock Div 1/8");
+    }
+    {
+        // A Perc step from silence: the hit sounds from a resting instrument, no gate held.
+        Song s;
+        s.e().set (ParamId::percLevel, 1.0f);
+        s.e().set (ParamId::springMix, 0.0f);
+        s.e().set (ParamId::playMode, 2.0f);
+        s.e().set (ParamId::seqSync, 1.0f);
+        for (int k = 0; k < 8; ++k)
+            s.e().set (ParamId::stepGate (k), 2.0f);
+        s.play (96000);
+        check (s.e().resting(), "rests first");
+        s.e().set (ParamId::seqRun, 1.0f);
+        s.play (6000);
+        check (s.run.peak (96000, 98000) > 0.05f && ! s.e().stepGateOpen(), "a Perc step from silence (%.3f)", s.run.peak (96000, 98000));
+    }
+    {
+        // Reset: the next clock plays step 1.
+        Song s;
+        s.sequence (true);
+        s.play (13000);
+        s.e().sequenceReset();
+        s.play (12001);
+        check (clocksAt (s, { 0, 6000, 12000, 18000, 24000 }, { 0, 1, 2, 0, 1 }), "Reset: step 1 next");
+    }
+    {
+        // Seq Run off: the sequence stops where it is and its gate lets go; on again, its own clock starts from step 1.
+        Song s;
+        s.sequence (true);
+        s.play (7000);
+        s.e().set (ParamId::seqRun, 0.0f);
+        check (! s.e().stepGateOpen() && ! s.e().needsProcess(), "Run off releases the gate and lets the plug-in sleep");
+        s.play (20000);
+        s.e().set (ParamId::seqRun, 1.0f);
+        s.play (6001);
+        check (clocksAt (s, { 0, 6000, 27000, 33000 }, { 0, 1, 0, 1 }), "Run on again: from step 1");
+    }
+}
+
+// Length, Direction, Chance; Chance and Random drawn from the song's place, so a loop plays the same each time.
+void testDirections()
+{
+    testName = "directions";
+    auto stepsOf = [] (int direction, int length, int clocks) {
+        Song s;
+        s.e().set (ParamId::direction, (float) direction);
+        s.e().set (ParamId::length, (float) length);
+        s.sequence (true);
+        s.play ((int64_t) (clocks - 1) * 6000 + 1);
+        return s.steps();
+    };
+    check (stepsOf (0, 4, 6) == std::vector<int> { 0, 1, 2, 3, 0, 1 }, "Forward, Length 4");
+    check (stepsOf (1, 4, 6) == std::vector<int> { 0, 3, 2, 1, 0, 3 }, "Reverse");
+    check (stepsOf (2, 4, 8) == std::vector<int> { 0, 1, 2, 3, 2, 1, 0, 1 }, "Ping-Pong, its ends once");
+    check (stepsOf (2, 1, 3) == std::vector<int> { 0, 0, 0 }, "Ping-Pong, Length 1");
+    const auto random = stepsOf (3, 4, 32);
+    bool inRange = true;
+    for (int x : random)
+        inRange &= x >= 0 && x < 4;
+    check (inRange && std::set<int> (random.begin(), random.end()).size() > 2 && random == stepsOf (3, 4, 32), "Random: within the length, the same each run");
+    // Chance 50 %: about half sound, the same ones each run; the playhead moves on either way.
+    auto chance = [] {
+        Song s;
+        s.e().set (ParamId::chance, 0.5f);
+        s.sequence (true);
+        s.play (63 * 6000 + 1);
+        return s.clocks;
+    };
+    const auto a = chance();
+    int sounded = 0;
+    bool forward = a.size() == 64;
+    for (size_t i = 0; i < a.size(); ++i)
+        sounded += a[i].sounded, forward &= a[i].step == (int) (i % 8);
+    check (sounded > 16 && sounded < 48 && forward, "Chance 50 %%: %d of 64 sound, the playhead moving on", sounded);
+    check (a == chance(), "the same ones each run");
+    // A host loop of one bar, played three times: Random and Chance give the same pass each time.
+    Song s;
+    s.e().set (ParamId::chance, 0.6f);
+    s.e().set (ParamId::direction, 3.0f);
+    s.sequence (false);
+    s.place = [] (int64_t f) { return Song::Place { true, std::fmod ((double) f / 24000.0, 4.0) }; };
+    s.play (3 * 96000);
+    bool same = s.clocks.size() == 48;
+    for (size_t i = 16; same && i < 48; ++i)
+        same = s.clocks[i].frame - s.clocks[i % 16].frame == (int64_t) (i / 16) * 96000 && s.clocks[i].step == s.clocks[i % 16].step
+               && s.clocks[i].sounded == s.clocks[i % 16].sounded;
+    check (same, "a looped bar plays the same pass each time (%zu clocks)", s.clocks.size());
+}
+
+// Host sync: Play from the top and from the middle of the song, a Stop, a locate, a loop told a block late, the song's
+// place a little off a straight line, a Clock Div change on a step.
+void testHostClock()
+{
+    testName = "host clock";
+    {
+        Song s;
+        s.sequence (false);
+        s.play (12800);
+        check (s.clocks.empty() && ! s.e().needsProcess(), "the host stopped: nothing plays, nothing keeps it awake");
+        // Play from beat 5: clock 20, step 5.
+        const int64_t at = 12800;
+        s.place = [at] (int64_t f) { return Song::Place { true, 5.0 + (double) (f - at) / 24000.0 }; };
+        s.play (6001);
+        check (clocksAt (s, { 12800, 18800 }, { 4, 5 }), "Play from beat 5 plays step 5 at once");
+        // A Stop releases the gate at once and nothing more plays.
+        s.place = [] (int64_t) { return Song::Place { false, 5.3 }; };
+        s.play (128);
+        check (! s.e().stepGateOpen() && ! s.e().sequencePlaying(), "a Stop releases the gate");
+        s.play (24000);
+        check (s.clocks.size() == 2, "and nothing more plays");
+    }
+    {
+        // Play from beat 5.1: past the step's start by more than a block, so the next step (at 5.25) comes first.
+        Song s;
+        s.sequence (false);
+        s.place = [] (int64_t f) { return Song::Place { true, 5.1 + (double) f / 24000.0 }; };
+        s.play (3601);
+        check (clocksAt (s, { 3600 }, { 5 }), "Play from beat 5.1: step 6 at beat 5.25");
+    }
+    {
+        // A locate from beat 2 to beat 10: one clock on the frame, step 1 (clock 40), then on from there.
+        Song s;
+        s.sequence (false);
+        s.place = [] (int64_t f) { return Song::Place { true, f < 48000 ? (double) f / 24000.0 : 10.0 + (double) (f - 48000) / 24000.0 }; };
+        s.play (54001);
+        check (clocksAt (s, { 0, 6000, 12000, 18000, 24000, 30000, 36000, 42000, 48000, 54000 }, { 0, 1, 2, 3, 4, 5, 6, 7, 0, 1 }),
+               "a locate to beat 10 lines up at once");
+    }
+    {
+        // A one-bar loop at 44.1 kHz: its end (88200) falls inside a block, so the host tells the wrap a block late. The
+        // step played on the loop's end is the loop's first; the next block lines up with it without playing it again.
+        Song s (44100.0);
+        s.sequence (false);
+        s.place = [] (int64_t f) { return Song::Place { true, std::fmod ((double) f * 2.0 / 44100.0, 4.0) }; };
+        s.play (3 * 88200);
+        bool same = s.clocks.size() == 48;
+        for (size_t i = 16; same && i < 48; ++i)
+            same = s.clocks[i].frame - s.clocks[i % 16].frame == (int64_t) (i / 16) * 88200 && s.clocks[i].step == s.clocks[i % 16].step;
+        check (same, "a loop told a block late plays each pass the same, once (%zu clocks)", s.clocks.size());
+    }
+    {
+        // The song's place up to 0.002 of a quarter off a straight line, a step back now and then: no step twice, none
+        // missed, each within 50 frames of its place.
+        Song s;
+        s.sequence (false);
+        s.place = [] (int64_t f) {
+            const double jitter = f == 0 ? 0.0 : 0.002 * std::sin ((double) f * 0.0137);
+            return Song::Place { true, (double) f / 24000.0 + jitter };
+        };
+        s.play (8 * 24000 - 100); // the 33rd clock (beat 8) can come up to 48 frames early
+        bool ok = s.clocks.size() == 32;
+        for (size_t i = 0; ok && i < s.clocks.size(); ++i)
+            ok = s.clocks[i].step == (int) (i % 8) && std::llabs (s.clocks[i].frame - (int64_t) i * 6000) <= 50;
+        check (ok, "jitter of 0.002: 32 clocks in order (%zu)", s.clocks.size());
+    }
+    {
+        // Jitter just under the jump tolerance (a 64th note, 0.0625 of a quarter), forward and back: still followed as
+        // drift, each step once, within the jitter of its place.
+        Song s;
+        s.sequence (false);
+        s.place = [] (int64_t f) {
+            const double jitter = f == 0 ? 0.0 : 0.03 * std::sin ((double) f * 0.0137);
+            return Song::Place { true, (double) f / 24000.0 + jitter };
+        };
+        s.play (8 * 24000 - 900);
+        bool ok = s.clocks.size() == 32;
+        for (size_t i = 0; ok && i < s.clocks.size(); ++i)
+            ok = s.clocks[i].step == (int) (i % 8) && std::llabs (s.clocks[i].frame - (int64_t) i * 6000) <= 0.03 * 24000 + 128;
+        check (ok, "jitter of 0.03: 32 clocks in order (%zu)", s.clocks.size());
+    }
+    {
+        // Clock Div to 1/8 on a step's frame (beat 2): that step plays once, then eighths. On a frame only the old grid
+        // had a clock (beat 2.25), nothing plays until the new grid's next (2.5).
+        Song s;
+        s.sequence (false);
+        s.fromTop();
+        s.play (48000);
+        s.e().set (ParamId::clockDiv, 3.0f);
+        s.play (24001);
+        check (s.clocks.size() == 11 && s.clocks[8].frame == 48000 && s.clocks[9].frame == 60000 && s.clocks[10].frame == 72000,
+               "a Clock Div change on a step: that step, then eighths");
+        Song t;
+        t.sequence (false);
+        t.fromTop();
+        t.play (54000);
+        t.e().set (ParamId::clockDiv, 3.0f);
+        t.play (6001);
+        check (t.clocks.size() == 10 && t.clocks[8].frame == 48000 && t.clocks.back().frame == 60000,
+               "a change off the new grid: nothing until its next clock (%zu)", t.clocks.size());
+    }
+}
+
+// The page's preview, the host stopped: its own clock at the host's tempo, Seq Run off; the host's Play takes the clock
+// over at its place, one hit on that frame; the host's Stop ends it.
+void testPreview()
+{
+    testName = "preview";
+    Song s;
+    s.e().set (ParamId::springMix, 0.0f);
+    s.e().set (ParamId::playMode, 2.0f);
+    s.play (1280);
+    check (s.clocks.empty() && ! s.e().sequencePlaying(), "Run off, the host stopped: silent");
+    s.e().previewPlay();
+    check (s.e().previewPlaying() && s.e().needsProcess(), "the preview plays and keeps the plug-in awake");
+    s.play (15360 - 1280);
+    check (clocksAt (s, { 1280, 7280, 13280 }, { 0, 1, 2 }), "from step 1 at the host's tempo");
+    const int64_t start = 15360;
+    s.place = [start] (int64_t f) { return Song::Place { true, 8.0 + (double) (f - start) / 24000.0 }; };
+    const uint32_t before = s.e().clocks();
+    s.play (128);
+    check (s.e().clocks() == before + 1 && s.e().lastClockFrame() == start && s.e().currentStep() == 0,
+           "the host's Play: one hit on its frame, at its place");
+    check (! s.e().previewPlaying() && s.e().sequencePlaying() && ! s.e().needsProcess(), "on the host's clock now");
+    s.play (6000);
+    check (s.e().currentStep() == 1 && s.e().lastClockFrame() == start + 6000, "and on with the song");
+    s.place = [] (int64_t) { return Song::Place { false, 8.3 }; };
+    s.play (128);
+    check (! s.e().sequencePlaying() && ! s.e().stepGateOpen(), "the host's Stop ends it");
+    const size_t n = s.clocks.size();
+    s.play (24000);
+    check (s.clocks.size() == n, "nothing more plays");
+    // In Free sync the preview does nothing (Seq Run is the switch); a host Play without one plays nothing at Run off.
+    Song f;
+    f.e().set (ParamId::playMode, 2.0f);
+    f.e().set (ParamId::seqSync, 1.0f);
+    f.e().previewPlay();
+    f.play (12800);
+    check (f.clocks.empty(), "Free sync: no preview");
+    Song h;
+    h.e().set (ParamId::playMode, 2.0f);
+    h.fromTop();
+    h.play (24000);
+    check (h.clocks.empty(), "Run off: the host's Play alone plays nothing");
+}
+
+// Audition in Sequence: a note plays its pad's step (the step's pitch, Gate Type and velocity, an octave a bank), the
+// playhead and the pattern stay as they are, a Rest plays its voice.
+void testAudition()
+{
+    testName = "audition";
+    auto pitchOf = [] (int key) {
+        Run r;
+        r.engine.set (ParamId::playMode, 2.0f);
+        holdNote (r, 0, 0.0f, key);
+        return crossingHz (r.left, 48000, 96000, 48000.0);
+    };
+    check (std::fabs (cents (pitchOf (38), 329.628)) < 2.0, "pad 3 plays step 3: E4 (%.2f Hz)", pitchOf (38));
+    check (std::fabs (cents (pitchOf (52), 523.251)) < 2.0, "pad 1 a bank up: C5 (%.2f Hz)", pitchOf (52));
+    check (std::fabs (cents (pitchOf (44), 261.626)) < 2.0, "pad 9 repeats step 1 (%.2f Hz)", pitchOf (44));
+    check (std::fabs (cents (pitchOf (35), 261.626)) < 2.0, "a bank down: step 8 an octave lower (%.2f Hz)", pitchOf (35));
+    {
+        Run r;
+        r.engine.set (ParamId::playMode, 2.0f);
+        r.engine.set (ParamId::quantize, 2.0f); // Major: step 4's 5 semitones stay, a 1 becomes 2
+        r.engine.set (ParamId::stepPitch (3), 1.0f);
+        holdNote (r, 0, 0.0f, 39);
+        check (std::fabs (cents (crossingHz (r.left, 48000, 96000, 48000.0), 293.665)) < 2.0, "Quantize Major: +1 plays D4");
+    }
+    {
+        // A Rest auditions its voice; a Perc step its hit alone.
+        Run rest, perc;
+        rest.engine.set (ParamId::stepGate (1), 0.0f);
+        perc.engine.set (ParamId::stepGate (1), 2.0f);
+        perc.engine.set (ParamId::percLevel, 1.0f);
+        for (Run* r : { &rest, &perc })
+        {
+            r->engine.set (ParamId::playMode, 2.0f);
+            r->engine.set (ParamId::springMix, 0.0f);
+            r->engine.noteOn (37, 1.0f);
+            r->play (48000);
+        }
+        check (rest.rms (24000, 48000) > 0.01, "a Rest auditions its voice (%.4f)", rest.rms (24000, 48000));
+        check (perc.peak (0, 2400) > 0.05f && perc.rms (24000, 48000) < 1e-4, "a Perc step auditions its hit alone");
+    }
+    // While the pattern plays, auditions move neither the playhead nor what it plays.
+    auto pattern = [] (bool audition) {
+        Song s;
+        s.sequence (true);
+        for (int i = 0; i < 8; ++i)
+        {
+            if (audition)
+                s.e().noteOn (36 + (i * 3) % 8, 0.9f);
+            s.play (3700);
+            if (audition)
+                s.e().noteOff (36 + (i * 3) % 8);
+        }
+        return s.clocks;
+    };
+    check (pattern (true) == pattern (false), "auditions leave the playhead");
+}
+
+// Drone with the sequence (L3): the first step latches, later steps move the pitch, the hold keeps the level; Seq Run
+// off leaves the latch.
+void testDroneSequence()
+{
+    testName = "drone sequence";
+    Song s;
+    s.e().set (ParamId::envMode, 2.0f);
+    s.sequence (true);
+    s.play (3000);
+    check (s.e().droneLatched() && s.e().dronePitch() == 60.0f, "the first step latches at C4");
+    s.play (6000);
+    check (s.e().droneLatched() && s.e().dronePitch() == 62.0f, "the next moves it to D4 (%.1f)", s.e().dronePitch());
+    s.play (3000);
+    const double a = s.run.rms (3000, 6000), b = s.run.rms (9000, 12000);
+    check (b > 0.5 * a, "the level holds through the steps (%.4f, %.4f)", a, b);
+    s.e().set (ParamId::seqRun, 0.0f);
+    s.play (24000);
+    check (s.e().droneLatched(), "Seq Run off leaves the latch");
+}
+
+// Copy Step, Paste to Step N, Undo Paste through the parameters.
+void testClipboard()
+{
+    testName = "copy paste undo";
+    Run r;
+    StepClipboard c;
+    auto value = [&r] (uint32_t id) { return r.engine.knobValue (id); };
+    auto apply = [&] (const StepEdits& e) {
+        for (int i = 0; i < e.count; ++i)
+            r.engine.set (e.edit[i].id, e.edit[i].value), c.edited (e.edit[i].id, e.edit[i].value);
+    };
+    auto triple = [&] (int step) {
+        return std::vector<float> { value (ParamId::stepPitch (step)), value (ParamId::stepGate (step)), value (ParamId::stepVelocity (step)) };
+    };
+    r.engine.set (ParamId::stepPitch (2), -5.5f);
+    r.engine.set (ParamId::stepGate (2), 2.0f);
+    r.engine.set (ParamId::stepVelocity (2), 0.3f);
+    check (c.paste (4, value).count == 0, "nothing to paste before a copy");
+    c.copy (2, value);
+    const auto source = triple (2), target = triple (4);
+    apply (c.paste (4, value));
+    check (triple (4) == source && triple (2) == source && c.canUndo(), "Paste writes the three values; the source stays");
+    apply (c.undo());
+    check (triple (4) == target && ! c.canUndo() && c.undo().count == 0, "Undo restores the step once");
+    apply (c.paste (4, value));
+    c.edited (ParamId::stepPitch (4), -5.5f);
+    check (c.canUndo(), "the host echoing the pasted value keeps the Undo");
+    c.edited (ParamId::stepPitch (3), 1.0f);
+    check (c.canUndo(), "an edit to another step keeps it");
+    r.engine.set (ParamId::stepVelocity (4), 0.9f), c.edited (ParamId::stepVelocity (4), 0.9f);
+    check (! c.canUndo(), "another edit to the pasted step ends it");
+    apply (c.paste (5, value));
+    c.loaded();
+    check (! c.canUndo() && c.hasCopy(), "a load ends it; the copy stays");
+}
+
+// The three random LFO shapes: S&H holds a value a cycle, Smooth travels without jumps, Walk moves by at most 0.35 a
+// cycle within -1..1; each the same every run.
+void testRandomShapes()
+{
+    testName = "random shapes";
+    for (int shape : { 4, 5, 6 })
+    {
+        std::vector<float> v[2];
+        for (int pass = 0; pass < 2; ++pass)
+        {
+            Run r;
+            r.engine.set (ParamId::lfoShape, (float) shape);
+            r.engine.set (ParamId::lfoRate, 0.9f);
+            r.engine.noteOn (48, 0.5f);
+            for (int t = 0; t < 6000; ++t)
+            {
+                r.play (16);
+                v[pass].push_back (r.engine.lfoValue());
+            }
+        }
+        const auto& a = v[0];
+        float lo = 1.0f, hi = -1.0f, step = 0.0f;
+        int changes = 0;
+        for (size_t i = 1; i < a.size(); ++i)
+        {
+            const float d = std::fabs (a[i] - a[i - 1]);
+            step = std::max (step, d), changes += d > 0.0f;
+            lo = std::min (lo, a[i]), hi = std::max (hi, a[i]);
+        }
+        check (a == v[1], "%s: the same every run", lfoShapeChoices[shape]);
+        check (lo >= -1.0f && hi <= 1.0f && hi - lo > 0.3f, "%s: within -1..1 and moving (%.3f..%.3f)", lfoShapeChoices[shape], lo, hi);
+        if (shape == 4)
+            check (changes >= 4 && changes < 300, "S&H holds a value a cycle (%d changes)", changes);
+        else if (shape == 5)
+            check (changes > 3000 && step < 0.05f, "Smooth travels without jumps (%d changes, largest %.4f)", changes, step);
+        else
+            check (changes >= 4 && changes < 300 && step <= 0.35f + 1e-6f, "Walk moves at most 0.35 a cycle (%d, largest %.3f)", changes, step);
+    }
+}
+
+// A MIDI note on a latched key's pitch is its own (D2): its note-off leaves the latch sounding.
+void testPlatesWithMidi()
+{
+    testName = "plates with MIDI";
+    Run r;
+    r.engine.set (ParamId::springMix, 0.0f);
+    r.engine.keyPress (0);
+    r.play (4800);
+    r.engine.noteOn (60, 0.8f);
+    r.play (4800);
+    r.engine.noteOff (60);
+    r.play (96000);
+    check (r.engine.latchedPlates() == 1u && r.rms (96000, 105600) > 0.01, "the latched key sounds on (%.4f)", r.rms (96000, 105600));
+    r.engine.noteOn (64, 0.8f);
+    r.engine.releaseAllNotes();
+    check (r.engine.latchedPlates() == 1u, "a note-off for every key leaves it too");
+}
+
+// The second review's findings (2026-12-09), each a test that failed before its fix.
+void testSequencerReview()
+{
+    testName = "sequencer review";
+    {
+        // A key-plate press in Sequence switches to Chord: the sequencer stops, the own clock with it, and going back
+        // to Sequence starts it again from step 1.
+        Song s;
+        s.sequence (true);
+        s.play (20000);
+        check (s.e().needsProcess() && ! s.clocks.empty(), "Free: the own clock runs");
+        s.e().keyPress (0);
+        check (s.e().chordMode() && ! s.e().needsProcess() && ! s.e().sequencePlaying(), "a key plate: Chord, the sequencer stopped");
+        s.play (2000);
+        s.e().clearKeys();
+        const size_t n = s.clocks.size();
+        const int64_t back = (int64_t) s.run.now();
+        s.e().set (ParamId::playMode, 2.0f);
+        s.play (6500);
+        check (s.clocks.size() == n + 2 && s.clocks[n].frame == back && s.clocks[n].step == 0 && s.clocks[n + 1].frame == back + 6000,
+               "back in Sequence: from step 1, on its own grid");
+    }
+    {
+        // Seq Sync from Free to Host while the host plays, between two of its transport calls: the host's clock takes
+        // over at that frame, whatever the block size.
+        std::vector<std::vector<std::pair<int64_t, int>>> heard;
+        for (uint32_t block : { 1u, 37u, 128u, 4096u })
+        {
+            Run r;
+            Engine& e = r.engine;
+            e.set (ParamId::springMix, 0.0f), e.set (ParamId::playMode, 2.0f), e.set (ParamId::seqSync, 1.0f), e.set (ParamId::seqRun, 1.0f);
+            const double pf = 120.0 / 60.0 / 48000.0;
+            const int64_t at = 50000, end = 150000;
+            std::vector<std::pair<int64_t, int>> got;
+            uint32_t seen = e.clocks();
+            auto render = [&] (int64_t n) {
+                if (n <= 0)
+                    return;
+                r.play ((uint32_t) n);
+                if (e.clocks() != seen && e.lastClockFrame() >= at && e.lastClockFrame() < end)
+                    got.push_back ({ e.lastClockFrame(), e.currentStep() });
+                seen = e.clocks();
+            };
+            for (int64_t f = 0; f < end; f += block)
+            {
+                e.transport (true, (double) f * pf, 120.0, block);
+                if (at >= f && at < f + (int64_t) block)
+                {
+                    render (at - f);
+                    e.set (ParamId::seqSync, 0.0f);
+                    render (f + block - at);
+                }
+                else
+                    render (block);
+            }
+            heard.push_back (got);
+        }
+        check (heard[0].size() >= 16 && heard[0].front().first == 54000 && heard[0].front().second == 1,
+               "the host's clock from the next step on its grid (first at %lld, step %d)",
+               heard[0].empty() ? -1LL : (long long) heard[0].front().first, heard[0].empty() ? -1 : heard[0].front().second);
+        check (heard[1] == heard[0] && heard[2] == heard[0] && heard[3] == heard[0], "the same at blocks 1, 37, 128 and 4096");
+    }
+    {
+        // The own clock's place is counted from whole frames: bit for bit the same at any block size, however long it
+        // runs (summing a block's share each time drifts apart with the block size).
+        std::vector<double> at;
+        std::vector<std::vector<Song::Clock>> clocks;
+        for (uint32_t block : { 1u, 37u, 128u, 4096u })
+        {
+            Song s;
+            s.block = block;
+            s.sequence (true);
+            s.e().set (ParamId::seqRate, 97.3f);
+            s.play (240000);
+            s.e().set (ParamId::seqRate, 131.7f);
+            s.play (240000);
+            at.push_back (s.e().sequencePosition());
+            clocks.push_back (s.clocks);
+        }
+        check (at[0] > 0.0 && at[1] == at[0] && at[2] == at[0] && at[3] == at[0], "the same place (%.17g %.17g %.17g %.17g)", at[0], at[1],
+               at[2], at[3]);
+        check (clocks[0].size() == 77 && clocks[1] == clocks[0] && clocks[2] == clocks[0] && clocks[3] == clocks[0], "the same clocks");
+    }
+    {
+        // The page's Play outside Sequence does nothing; leaving Sequence ends a preview.
+        Song s;
+        s.e().set (ParamId::springMix, 0.0f);
+        s.e().previewPlay();
+        check (! s.e().previewPlaying() && ! s.e().needsProcess(), "Mono: no preview");
+        s.e().set (ParamId::playMode, 2.0f);
+        s.play (12800);
+        check (s.clocks.empty() && ! s.e().sequencePlaying(), "then Sequence: nothing plays by itself");
+        s.e().previewPlay();
+        s.play (1280);
+        check (s.e().previewPlaying(), "a preview in Sequence");
+        s.e().set (ParamId::playMode, 0.0f);
+        check (! s.e().previewPlaying() && ! s.e().needsProcess(), "Mono again ends it");
+        s.e().set (ParamId::playMode, 2.0f);
+        const size_t n = s.clocks.size();
+        s.fromTop();
+        s.play (24000);
+        check (s.clocks.size() == n, "and the host's Play with Run off plays nothing");
+    }
+    {
+        // A Reset pressed while the host stands still, then a Play mid-song: the Play, the later of the two, lines the
+        // sequence up with the song's place.
+        Song s;
+        s.sequence (false);
+        s.play (1280);
+        s.e().sequenceReset();
+        const int64_t start = 1280;
+        s.place = [start] (int64_t f) { return Song::Place { true, 5.0 + (double) (f - start) / 24000.0 }; };
+        s.play (13000);
+        check (s.clocks.size() >= 2 && s.clocks[0].frame == start && s.clocks[0].step == 4 && s.clocks[1].step == 5,
+               "the song's place, not step 1 (steps %d, %d)", s.clocks.empty() ? -1 : s.clocks[0].step,
+               s.clocks.size() < 2 ? -1 : s.clocks[1].step);
+        // A Reset while it plays: the next step is step 1, and the steps go on from there.
+        s.e().sequenceReset();
+        const size_t n = s.clocks.size();
+        s.play (12000);
+        check (s.clocks.size() == n + 2 && s.clocks[n].step == 0 && s.clocks[n + 1].step == 1, "Reset while playing: step 1 next");
+    }
+    {
+        // Two clocks passed at once (a host place that crept on by less than a block in 4096-frame blocks, past two
+        // 1/64 clocks): the latest plays, and the step is the one its clock counts to.
+        Run r;
+        Engine& e = r.engine;
+        e.set (ParamId::springMix, 0.0f), e.set (ParamId::playMode, 2.0f), e.set (ParamId::seqRun, 1.0f), e.set (ParamId::clockDiv, 9.0f);
+        const double pf = 120.0 / 60.0 / 48000.0;
+        for (int i = 0; i < 10; ++i)
+            e.transport (true, (double) (i * 4096) * pf, 120.0, 4096), r.play (4096);
+        check (e.currentStep() == 27 % 8, "on the song's grid before (step %d)", e.currentStep());
+        e.transport (true, (double) (10 * 4096) * pf + 0.11, 120.0, 4096); // 1.7067 beats on to 1.8167: past clocks 28 and 29
+        r.play (4096);
+        check (e.currentStep() == 31 % 8, "after the creep, clock 31 plays step %d (it played %d)", 31 % 8 + 1, e.currentStep() + 1);
+    }
+    {
+        // Clock Div changed while the steps run on the song's clock: the clocks count on the new grid, and its first
+        // moves the steps by one (the new grid's numbers are not the old one's).
+        Song s;
+        s.sequence (false);
+        s.fromTop();
+        s.play (30000); // 1/16: clocks 0-4, steps 1-5
+        s.e().set (ParamId::clockDiv, 9.0f); // 1/64
+        s.play (2000);
+        check (s.clocks.size() == 7 && s.clocks[4].step == 4 && s.clocks[5].frame == 30000 && s.clocks[5].step == 5
+                   && s.clocks[6].frame == 31500 && s.clocks[6].step == 6,
+               "1/64 from 30000: the clock due there plays step 6, the next (31500) step %d", s.clocks.size() >= 7 ? s.clocks[6].step + 1 : -1);
+    }
+}
+
 int main (int argc, char**)
 {
     testDrone();
@@ -600,12 +1358,22 @@ int main (int argc, char**)
     testChord();
     testPercOnly();
     testPing();
-    testFallbackModels();
+    testModels();
     testSpreadInterval();
     testSelfOscillation();
     testRunawayLevel();
     testDroneHold();
     testPercFall();
+    testSequencerClock();
+    testDirections();
+    testHostClock();
+    testPreview();
+    testAudition();
+    testDroneSequence();
+    testClipboard();
+    testRandomShapes();
+    testPlatesWithMidi();
+    testSequencerReview();
     if (argc > 1)
         reportLevels();
     std::printf ("unit: %d checks, %d failed\n", checks, failures);

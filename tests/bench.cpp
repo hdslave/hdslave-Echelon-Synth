@@ -4,13 +4,15 @@
 // each process call under qemu-arm as a Cortex-A9 for the SP-16 (44.1 kHz, 64 frames), between bench_begin() and
 // bench_end().
 //   bench MODE [SECONDS [RATE [BLOCK]]]
-// Modes: hot-<model>-<mono|chord> for organ, reed, metal and noise (everything busy: eight strands or eight held
-// notes, both resonances high, Spring Return and Mix up, every modulation moving, a retrigger every quarter second),
-// each also as hot-<model>-<mono|chord>-feedback (both resonances and Spring Return at their tops: the filters
-// sustain themselves and the loop runs away); typical (an Organ line at Init's settings); stopped (nothing sounding,
-// the transport stopped).
+// Modes: hot-<model>-<mono|chord> for each of the eight models (everything busy: eight strands or eight held notes,
+// both resonances high, Spring Return and Mix up, every modulation moving, a retrigger every quarter second), each
+// also as hot-<model>-<mono|chord>-feedback (both resonances and Spring Return at their tops: the filters sustain
+// themselves and the loop runs away); hot-sequence (the hot Organ patch played by the sequencer on the song's clock in
+// 32nd notes, every step Both); typical (an Organ line at Init's settings); stopped (nothing sounding, the transport
+// stopped).
 #include "../src/echelon.cpp"
 
+#include <cctype>
 #include <string>
 #include <vector>
 
@@ -37,8 +39,16 @@ std::vector<Ev> patch (const std::string& mode, double seconds, double rate, boo
     if (mode.rfind ("hot-", 0) == 0)
     {
         const std::string name = mode.substr (4, mode.find ('-', 4) - 4);
-        const bool chord = mode.find ("-chord") != std::string::npos;
-        const int m = name == "organ" ? 0 : name == "reed" ? 3 : name == "metal" ? 4 : 7;
+        const bool chord = mode.find ("-chord") != std::string::npos, sequence = name == "sequence";
+        int m = 0;
+        for (int i = 0; i < 8; ++i)
+        {
+            std::string lower = echelon::modelChoices[i];
+            for (char& c : lower)
+                c = (char) std::tolower ((unsigned char) c);
+            if (lower == name)
+                m = i;
+        }
         p (model, m);
         p (playMode, chord ? 1 : 0);
         p (spread, 1.0), p (character, 0.8), p (percLevel, 0.6), p (mixerDrive, 0.6), p (f1Resonance, 0.8), p (f2Resonance, 0.7),
@@ -49,6 +59,13 @@ std::vector<Ev> patch (const std::string& mode, double seconds, double rate, boo
         // -feedback: both filters past their self-oscillation points and the return over unity (L2's dearest path).
         if (mode.find ("-feedback") != std::string::npos)
             p (f1Resonance, 1.0), p (f2Resonance, 1.0), p (springReturn, 1.0);
+        if (sequence)
+        {
+            p (playMode, 2), p (seqRun, 1), p (clockDiv, 7), p (swing, 0.6), p (chance, 0.9), p (quantize, 2), p (direction, 2);
+            for (int s = 0; s < 8; ++s)
+                p (stepPitch (s), (double) ((s * 5) % 13 - 4)), p (stepGate (s), 3);
+            return e;
+        }
         // Noise's steps grow with pitch: it plays high.
         const int base = m == 7 ? 72 : 48;
         const int keys[8] = { 0, 4, 7, 11, 14, 17, 21, 24 };

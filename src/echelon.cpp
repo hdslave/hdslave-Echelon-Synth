@@ -1,7 +1,7 @@
 // Echelon: eight oscillator strands as one stack or an eight-note chord, a percussion voice, two filters and a spring
-// tank that feeds back into the mix, as a CLAP plug-in for the Akai MPC Sample (and the SP-16 later).
-// This file is the CLAP side: the factory, ports, parameters, state, presets and the process call, which cuts the
-// block at each event so every change lands on its frame. The sound is in engine.h. Phase 1 has no page.
+// tank that feeds back into the mix, and an eight-step sequencer, as a CLAP plug-in for the Akai MPC Sample (and the
+// SP-16 later). This file is the CLAP side: the factory, ports, parameters, state, presets and the process call, which
+// cuts the block at each event so every change lands on its frame. The sound is in engine.h. No page yet (Phase 3).
 #include "engine.h"
 #include "params.h"
 #include "presets.h"
@@ -23,7 +23,7 @@ const char* const features[] = { CLAP_PLUGIN_FEATURE_INSTRUMENT, CLAP_PLUGIN_FEA
 
 const clap_plugin_descriptor descriptor {
     CLAP_VERSION, "com.hdslave.echelon", "hdslave Echelon", "hdslave", "", "", "", ECHELON_VERSION,
-    "Eight oscillator strands as one stack or an eight-note chord: fold, FM, reed and noise models, a percussion "
+    "Eight oscillator strands as one stack, an eight-note chord or an eight-step sequence: eight models, a percussion "
     "voice, two filters and a spring tank that feeds back into the mix",
     features,
 };
@@ -45,8 +45,8 @@ struct Plugin
     float applied[paramCount] {};
     Engine engine;
     std::atomic<bool> active { false }; // written on the main thread, read wherever a flush lands
-    // Character's text follows Model, LFO Rate's follows LFO Sync: when either moves, the host is asked (from the main
-    // thread) to read the texts again.
+    // Character's and Spread's texts follow Model, LFO Rate's follows LFO Sync and LFO Shape, the step pitches' follow
+    // Quantize: when one moves, the host is asked (from the main thread) to read the texts again.
     std::atomic<bool> textStale { false };
     const clap_host_params* hostParams = nullptr;
 };
@@ -58,13 +58,15 @@ TextContext contextOf (const Plugin& p)
     TextContext c;
     c.model = p.values[paramIndex (ParamId::model)].load (std::memory_order_relaxed);
     c.lfoSync = p.values[paramIndex (ParamId::lfoSync)].load (std::memory_order_relaxed);
+    c.lfoShape = p.values[paramIndex (ParamId::lfoShape)].load (std::memory_order_relaxed);
+    c.quantize = p.values[paramIndex (ParamId::quantize)].load (std::memory_order_relaxed);
     return c;
 }
 
 // A value that another's text depends on moved (any thread): the texts are read again from the main thread.
 void textMoved (Plugin& p, uint32_t id)
 {
-    if (id != ParamId::model && id != ParamId::lfoSync)
+    if (id != ParamId::model && id != ParamId::lfoSync && id != ParamId::lfoShape && id != ParamId::quantize)
         return;
     p.textStale.store (true, std::memory_order_release);
     if (p.host != nullptr && p.host->request_callback != nullptr)
@@ -209,6 +211,10 @@ void paramsFlush (const clap_plugin* plugin, const clap_input_events* in, const 
             textMoved (p, v->param_id);
         }
     }
+    // A flush that started Echelon's own clock asks for the next block, as a process call does: a host that flushes while
+    // not processing would otherwise leave it waiting.
+    if (p.active && p.engine.needsProcess() && p.host != nullptr && p.host->request_process != nullptr)
+        p.host->request_process (p.host);
 }
 
 const clap_plugin_params paramsExtension { paramsCount, paramsInfo, paramsValue, paramsToText, paramsFromText, paramsFlush };
@@ -504,10 +510,10 @@ clap_process_status pluginProcess (const clap_plugin* plugin, const clap_process
         double bpm = 120.0;
         if ((t->flags & CLAP_TRANSPORT_HAS_TEMPO) && std::isfinite (t->tempo) && t->tempo > 0.0)
             bpm = std::min (std::max (t->tempo, 1.0), 1000.0);
-        p.engine.transport (playing && placed, placed ? (double) t->song_pos_beats / (double) CLAP_BEATTIME_FACTOR : 0.0, bpm);
+        p.engine.transport (playing && placed, placed ? (double) t->song_pos_beats / (double) CLAP_BEATTIME_FACTOR : 0.0, bpm, frames);
     }
     else
-        p.engine.transport (false, 0.0, 120.0);
+        p.engine.transport (false, 0.0, 120.0, frames);
 
     uint32_t done = 0;
     while (done < frames)
@@ -529,6 +535,10 @@ clap_process_status pluginProcess (const clap_plugin* plugin, const clap_process
     }
     for (; next < count; ++next) // events stamped past the block (a host's mistake): applied at its end
         handle (p, in->get (in, next));
+    // The sequence on its own clock with the host standing still: the host's idle gate would let the plug-in sleep
+    // between hits (host-facts, "Sleep"), so it asks for the next block.
+    if (p.engine.needsProcess() && p.host != nullptr && p.host->request_process != nullptr)
+        p.host->request_process (p.host);
     return CLAP_PROCESS_CONTINUE;
 }
 
@@ -543,7 +553,7 @@ const void* pluginExtension (const clap_plugin*, const char* id)
     return nullptr;
 }
 
-// The host's call back to the main thread (asked for by textMoved and setAll): texts that follow Model or LFO Sync.
+// The host's call back to the main thread (asked for by textMoved and setAll): texts that follow another value.
 void pluginMainThread (const clap_plugin* plugin)
 {
     auto& p = of (plugin);

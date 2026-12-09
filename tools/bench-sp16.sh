@@ -11,7 +11,7 @@ set -eu
 cd "$(dirname "$0")/.."
 SECONDS_RUN=${1:-2}
 [ "$#" -gt 0 ] && shift
-MODES=${*:-hot-organ-mono hot-organ-chord hot-reed-mono hot-reed-chord hot-metal-mono hot-metal-chord hot-noise-mono hot-noise-chord typical stopped}
+MODES=${*:-hot-organ-mono hot-organ-chord hot-reed-mono hot-reed-chord hot-metal-mono hot-metal-chord hot-noise-mono hot-noise-chord hot-strings-mono hot-strings-chord hot-drone-mono hot-drone-chord hot-chiptune-mono hot-chiptune-chord hot-grain-mono hot-grain-chord hot-sequence typical stopped}
 make -s build/sp16/bench >/dev/null
 mkdir -p build/sp16
 cc -O2 -Wall -Wextra -Werror -fPIC -shared -I"${QEMU_PLUGIN_INCLUDE:-build}" tools/qemu-callback-count.c -o build/sp16/count.so

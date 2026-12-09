@@ -45,8 +45,10 @@ uint64_t render (const Scenario& s)
 
 // Random settings, every one in its range, from a fixed seed. They are drawn for the parameters `order` names, in its
 // order: the parameters the plug-in had when the scenario was made, so a parameter added since stays at its default
-// there and the old hashes still hold.
-std::vector<std::pair<std::string, double>> randomValues (uint32_t seed, const std::vector<std::string>& order)
+// there and the old hashes still hold. ranges: for a parameter whose range has grown since (a choice list that grew at
+// its end), the top it had then, so the same draw gives the same value.
+std::vector<std::pair<std::string, double>> randomValues (uint32_t seed, const std::vector<std::string>& order,
+                                                          const std::map<std::string, double>& ranges = {})
 {
     std::vector<std::pair<std::string, double>> out;
     std::mt19937 random (seed);
@@ -66,7 +68,8 @@ std::vector<std::pair<std::string, double>> randomValues (uint32_t seed, const s
             continue;
         }
         const clap_param_info info = byName[name];
-        std::uniform_real_distribution<double> u (info.min_value, info.max_value);
+        const auto then = ranges.find (name);
+        std::uniform_real_distribution<double> u (info.min_value, then != ranges.end() ? then->second : info.max_value);
         double v = u (random);
         if (info.flags & CLAP_PARAM_IS_STEPPED)
             v = std::round (v);

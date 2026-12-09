@@ -1,7 +1,8 @@
-// Echelon's factory presets (Phase 1): Init and one patch for each of the plan's factory uses that Phase 1 can play
-// (a folded Organ, a Metal rhythm, an AR chord, a Step CV sweep, a spring drone), and a Noise patch. The preview
-// renders play them (tests/render.cpp). A preset sets every parameter: the ones listed here, the rest to their
-// defaults. A host may keep a preset's key, so a key is never given to another preset.
+// Echelon's factory presets. Phase 1's seven: Init and one patch for each of the plan's factory uses (a folded Organ, a
+// Metal rhythm, an AR chord, a Step CV sweep, a spring drone), and a Noise patch. 0.3.0 adds one for each new model
+// and a sequence of Perc-only hits on Metal. The preview renders play them (tests/render.cpp). A preset sets every
+// parameter: the ones listed here, the rest to their defaults, its eight steps included. A host may keep a preset's
+// key, so a key is never given to another preset, and the list only grows at its end.
 #pragma once
 
 #include "params.h"
@@ -27,8 +28,9 @@ struct Preset
 namespace presetValues
 {
 using namespace ParamId;
-// Choice values by their place in the list: Play Mode Chord 1; Model Organ 0, Reed 3, Metal 4, Noise 7; Env Mode
-// AD 0, AR 1, Drone 2; LFO Shape Smooth 5, Step CV 7; Chord Retrig Multi 1.
+// Choice values by their place in the list: Play Mode Chord 1, Sequence 2; Model Organ 0, Strings 1, Drone 2, Reed 3,
+// Metal 4, Chiptune 5, Grain 6, Noise 7; Env Mode AD 0, AR 1, Drone 2; LFO Shape Sine 0, Smooth 5, Walk 6, Step CV 7;
+// Chord Retrig Multi 1; Clock Div 1/16 5; Gate Type Rest 0, Voice 1, Perc 2, Both 3; Quantize Minor Pent 4.
 
 // Init: every parameter at its default (a slow-beating Organ stack, lightly folded, through open filters).
 constexpr PresetValue init[] = { { model, 0.0f } };
@@ -75,6 +77,53 @@ constexpr PresetValue noiseComb[] = {
     { decayRelease, 0.42f }, { f1Cutoff, 0.74f }, { f1Resonance, 0.3f }, { f2Cutoff, 0.84f }, { springMix, 0.25f },
     { output, 0.55f },
 };
+
+// 0.3.0. Strings: a saw stack opened into harmonics and folded, swelling in, the Spread breathing with a slow sine.
+constexpr PresetValue foldedStrings[] = {
+    { model, 1.0f }, { spread, 0.25f }, { character, 0.45f }, { envToCharacter, 0.25f }, { attack, 0.45f },
+    { decayRelease, 0.55f }, { f1Cutoff, 0.7f }, { f1Resonance, 0.2f }, { f2Cutoff, 0.85f }, { lfoShape, 0.0f },
+    { lfoRate, 0.35f }, { lfoToSpread, 0.1f }, { springMix, 0.3f }, { springDecay, 0.6f }, { output, 0.62f },
+};
+
+// Drone (the model) latched by Drone (the mode): triangles a fifth apart, each new note moving the filter (L3), a
+// walking LFO on F2, the spring fed back.
+constexpr PresetValue droneFifths[] = {
+    { model, 2.0f }, { envMode, 2.0f }, { spread, 7.0f / 12.0f }, { character, 0.3f }, { attack, 0.5f },
+    { decayRelease, 0.6f }, { envToF1, 0.35f }, { f1Cutoff, 0.55f }, { f1Resonance, 0.4f }, { f2Cutoff, 0.8f },
+    { lfoShape, 6.0f }, { lfoRate, 0.3f }, { lfoToF2, 0.2f }, { springMix, 0.4f }, { springReturn, 0.5f },
+    { springDecay, 0.7f }, { output, 0.6f },
+};
+
+// Chiptune in Sequence: eight pulses at unison, their widths swinging apart, a swung minor-pentatonic line on the
+// host's clock with two rests.
+constexpr PresetValue chipSequence[] = {
+    { playMode, 2.0f }, { model, 5.0f }, { spread, 0.0f }, { character, 0.55f }, { envMode, 0.0f }, { attack, 0.02f },
+    { decayRelease, 0.28f }, { f1Cutoff, 0.75f }, { f1Resonance, 0.3f }, { envToF1, 0.3f }, { f2Cutoff, 0.9f },
+    { springMix, 0.15f }, { output, 0.85f }, { seqRun, 1.0f }, { clockDiv, 5.0f }, { swing, 0.56f }, { chance, 0.9f },
+    { quantize, 4.0f }, { step1Pitch, 0.0f }, { step2Pitch, 3.0f }, { step3Pitch, 7.0f }, { step3Gate, 0.0f },
+    { step4Pitch, 10.0f }, { step5Pitch, 12.0f }, { step5Gate, 3.0f }, { step6Pitch, 7.0f }, { step7Pitch, 3.0f },
+    { step7Gate, 0.0f }, { step8Pitch, -5.0f }, { step1Velocity, 1.0f }, { step2Velocity, 0.6f }, { step4Velocity, 0.7f },
+    { step5Velocity, 0.95f }, { step6Velocity, 0.6f }, { step8Velocity, 0.75f },
+};
+
+// Grain: sine bursts a semitone apart through the short delay, slow in and out, the spring long.
+constexpr PresetValue grainCloud[] = {
+    { model, 6.0f }, { spread, 0.08f }, { character, 0.3f }, { attack, 0.6f }, { decayRelease, 0.7f },
+    { f1Cutoff, 0.68f }, { f2Cutoff, 0.85f }, { lfoShape, 5.0f }, { lfoRate, 0.25f }, { lfoToSpread, 0.15f },
+    { springMix, 0.45f }, { springReturn, 0.45f }, { springDecay, 0.75f }, { output, 0.62f },
+};
+
+// Metal in Sequence: Perc-only hits with Both on the accents and one voiced step, swung, a few hits left to Chance.
+constexpr PresetValue metalSteps[] = {
+    { playMode, 2.0f }, { model, 4.0f }, { spread, 0.55f }, { character, 0.4f }, { envMode, 0.0f }, { attack, 0.02f },
+    { decayRelease, 0.22f }, { percLevel, 0.85f }, { percTone, 0.5f }, { percDecay, 0.3f }, { f1Cutoff, 0.6f },
+    { f1Resonance, 0.4f }, { envToF1, 0.4f }, { f2Cutoff, 0.86f }, { springMix, 0.2f }, { output, 0.6f },
+    { seqRun, 1.0f }, { clockDiv, 5.0f }, { swing, 0.6f }, { chance, 0.85f }, { step1Gate, 2.0f }, { step2Gate, 0.0f },
+    { step3Gate, 3.0f }, { step3Pitch, 7.0f }, { step4Gate, 2.0f }, { step5Gate, 1.0f }, { step5Pitch, 12.0f },
+    { step6Gate, 2.0f }, { step6Pitch, 5.0f }, { step7Gate, 0.0f }, { step8Gate, 3.0f }, { step8Pitch, -12.0f },
+    { step1Velocity, 1.0f }, { step3Velocity, 0.7f }, { step4Velocity, 0.5f }, { step5Velocity, 0.8f },
+    { step6Velocity, 0.6f }, { step8Velocity, 0.9f },
+};
 } // namespace presetValues
 
 #define PRESET(name, key, values) { name, key, presetValues::values, (uint32_t) (sizeof (presetValues::values) / sizeof (PresetValue)) }
@@ -86,6 +135,11 @@ inline constexpr Preset presetTable[] = {
     PRESET ("Step CV Sweep", "step-cv-sweep", stepCvSweep),
     PRESET ("Spring Drone", "spring-drone", springDrone),
     PRESET ("Noise Comb", "noise-comb", noiseComb),
+    PRESET ("Folded Strings", "folded-strings", foldedStrings),
+    PRESET ("Drone Fifths", "drone-fifths", droneFifths),
+    PRESET ("Chip Sequence", "chip-sequence", chipSequence),
+    PRESET ("Grain Cloud", "grain-cloud", grainCloud),
+    PRESET ("Metal Steps", "metal-steps", metalSteps),
 };
 #undef PRESET
 constexpr uint32_t presetCount = sizeof (presetTable) / sizeof (presetTable[0]);

@@ -1,14 +1,14 @@
 # hdslave Echelon
 
-> **Work in progress: Phase 2 begun.** 0.2.0 is Phase 1's sound prototype with the four lineage changes (below). No
-> screen page, no sequencer, four of the eight models and no desktop build yet. **Not yet run on the MPC Sample or the
-> SP-16**, and not yet judged by ear.
+> **Work in progress: Phase 2's engine is built.** 0.3.0 has all eight models and the eight-step sequencer, on top of
+> Phase 1's sound and the four lineage changes (below). No screen page and no desktop build yet. **Not yet run on the
+> MPC Sample or the SP-16**, and not yet judged by ear.
 
 **An eight-oscillator paraphonic synthesizer as a CLAP plug-in for the Akai MPC Sample (and, later, the SP-16 and
 desktops).** It is modelled on the signal flow of Eowave's Quadrantid Swarm: eight oscillators of one model played
 as a stack (Mono) or as eight notes (Chord), a percussion voice, two filters, one VCA, a Drone latch, and a spring
 reverb whose return feeds back into the mixer. Hosts list it as **hdslave Echelon** (id `com.hdslave.echelon`,
-version 0.2.0). The hardware's name appears only in this README; the plug-in's names, presets and texts are its own.
+version 0.3.0). The hardware's name appears only in this README; the plug-in's names, presets and texts are its own.
 Echelon is not made or endorsed by Eowave and contains none of its code or artwork.
 
 The full list of synths and drum machines is [hdslave Synths & Drum Machines](https://github.com/hdslave/hdslave-Synths-and-Drum-Machines).
@@ -24,28 +24,39 @@ You may use these plug-ins to make, perform, record and sell music, including pa
 ## Signal flow
 
 ```
-Model (Organ, Reed, Metal, Noise) ×8 ──► Osc Level ─┐
-                                                    ├─► Mixer Drive ─► F1 (LP/HP) ─► F2 (LP) ─► VCA ─┬─► dry ─┐
-Percussion (thump + click/noise) ──► Perc Level ────┤                                               │        ├─► Output ─► limiter
-                                                    │       Spring Return ◄── spring (mono sum) ◄───┴─► wet ─┘
-                                                    └───────────────────────┘ (dies away up to 75 %; past it the loop
-                                                                               may run away, held by a limiter)
+Model (one of eight) ×8 ───────────► Osc Level ─┐
+                                                ├─► Mixer Drive ─► F1 (LP/HP) ─► F2 (LP) ─► VCA ─┬─► dry ─┐
+Percussion (thump + click/noise) ──► Perc Level ┤                                               │        ├─► Output ─► limiter
+                                                │       Spring Return ◄── spring (mono sum) ◄───┴─► wet ─┘
+                                                └───────────────────────┘ (dies away up to 75 %; past it the loop
+                                                                           may run away, held by a limiter)
 VCA gain = max (amplitude envelope, percussion gate): a Perc hit sounds on its own with the oscillators shut.
+Notes (Mono, Chord) or the eight steps (Sequence, on the host's clock or its own) play the oscillators and the
+percussion.
 ```
 
 The spring sits after the VCA and returns into the mixer ahead of the filters, as the manual's signal-flow diagram
 draws it (its prose gives the other order; the plan follows the diagram).
 
-## What it plays (0.2.0)
+## What it plays (0.3.0)
 
-- **Models.** Four of the eight are built: **Organ** (sines, folded with anti-aliasing), **Reed** (a pair of
-  triangles 7 cents apart, folded), **Metal** (FM from one shared modulator at √2 of the root) and **Noise** (a 7-bit
-  shift register clocked at 127 times the note's frequency, so it is pitched, with a short delay mixed in). Strings,
-  Drone, Chiptune and Grain are listed with "(soon)" and play Organ's sound until Phase 2; in Mono, Drone, Chiptune
-  and Grain already take Spread as an interval, as their own models will (at Spread 0 they match Organ to the bit).
-- **Character** is each model's own control, and its text says which: Fold (Organ, Reed), FM Depth (Metal), Short
-  Delay (Noise). A host reads the texts again when Model changes.
-- **Mono** plays the eight oscillators as one stack. **Spread** opens it. On Organ and Strings (harmonic, as the
+- **Models**, all eight, each eight oscillators (Reed's eight pairs):
+  - **Organ**: sines, folded with anti-aliasing (first-order antiderivative).
+  - **Strings**: band-limited saws (two-sample PolyBLEP), folded the same way.
+  - **Drone**: triangles, folded the same way.
+  - **Reed**: a pair of triangles 14 cents apart (7 either side of the note), folded.
+  - **Metal**: FM from one shared modulator at √2 of the root.
+  - **Chiptune**: band-limited pulses (PolyBLEP at both edges). Each pulse's width swings round 50 % on a slow
+    sine (0.5 Hz), the eight an eighth of its turn apart, by up to ±42 % at Character 100 %; each pulse has the mean its
+    width gives it taken away, so moving the width moves no level under the sound.
+  - **Grain**: sine bursts. Each oscillator's sine comes through a smooth window, (4u(1 − u))², that repeats at its
+    own rate (6 Hz × 1.15 to the oscillator's number, 6–16 Hz), the eight starting 0.37 of a window apart, then
+    through the short delay.
+  - **Noise**: a 7-bit shift register clocked at 127 times the note's frequency, so it is pitched, with the short
+    delay mixed in.
+- **Character** is each model's own control, and its text says which: Fold (Organ, Strings, Drone, Reed), FM Depth
+  (Metal), PWM Depth (Chiptune), Short Delay (Grain, Noise). A host reads the texts again when Model changes.
+- **Play Mode** is Mono, Chord or Sequence (below). **Mono** plays the eight oscillators as one stack. **Spread** opens it. On Organ and Strings (harmonic, as the
   manual has it) the first 15 % of the knob spreads unison into ±30 cents of beating and the rest moves the eight on
   to harmonics 1–8; its text is a percentage. On the other six it sets **one interval between neighbouring
   oscillators**, 0–12 semitones (oscillator k at the root × 2^(k × interval / 12)), and reads in semitones ("7.06 st";
@@ -63,8 +74,9 @@ draws it (its prose gives the other order; the plan follows the diagram).
   with a key held latches that key at once. In Chord, Drone behaves as AR.
 - **Key plates** (decision D2) exist in the engine and its tests; the host cannot press them until the pages come
   (Phase 3). Each press latches or lets go of one key at the root plus its **Step Pitch**, held like a played note;
-  the first latch switches Play Mode to Chord and reports it; a preset load, a mode change or a sound-off clears them;
-  a latched key follows its Step Pitch live.
+  the first latch switches Play Mode to Chord and reports it (from Sequence that stops the sequencer); a preset load,
+  a mode change or a sound-off clears them; a latched key follows its Step Pitch live. Latched keys and held MIDI notes
+  share Chord's eight slots and steal from each other by its rule.
 - **Percussion**: a pitched thump whose pitch starts at ten times its note and falls back to it, the excess
   shrinking with a 40 ms time constant (2.7 times every 40 ms), and a click and noise transient, blended by
   **Perc Tone**, pitched by **Perc Pitch** from the note, with its own **Perc Decay**.
@@ -82,10 +94,53 @@ draws it (its prose gives the other order; the plan follows the diagram).
   toward a loop gain over unity, and near the top the loop runs away and holds a tone, kept at a set level by a
   limiter on the return (see "Deliberate choices"). Spring Ping (an impulse into the tank) is in the engine for the
   pages.
-- **Steps** (eight Pitch, Gate Type and Velocity) are stored and saved; Step CV and the key plates read the pitches.
-  The sequencer that plays them is Phase 2.
-- **MIDI**: notes from the CLAP and MIDI dialects, pitch bend ±2 semitones, the mod wheel, CC 120, 121 and 123.
-- **Presets**: Init, Folded Stack, Metal Rhythm, Reed Chord, Step CV Sweep, Spring Drone, Noise Comb.
+- **Steps** (eight Pitch, Gate Type and Velocity): the sequencer plays them (below); Step CV and the key plates read
+  the pitches too.
+- **MIDI**: notes from the CLAP and MIDI dialects, pitch bend ±2 semitones, the mod wheel, CC 120, 121 and 123. In
+  Sequence a note auditions a step instead (below).
+- **Presets** (12): Init, Folded Stack, Metal Rhythm, Reed Chord, Step CV Sweep, Spring Drone, Noise Comb, and 0.3.0's
+  Folded Strings, Drone Fifths, Chip Sequence (a swung minor-pentatonic Chiptune line in sixteenths), Grain Cloud and
+  Metal Steps (Perc-only hits with Both on the accents). A preset restores the sound and its pattern together.
+
+### The sequencer (0.3.0)
+
+Play Mode **Sequence** plays the eight steps as the Mono stack, one step a clock. Its parameters (ids 39–47, after
+the steps' 48–71):
+
+- **Seq Run** (Off, On) starts and stops it. **Seq Sync** Host follows the host's place while the host plays; Free
+  runs Echelon's own clock at **Seq Rate** (30–300 BPM), from step 1 whenever it starts.
+- **Clock Div**: a step is 1/2, 1/4, 1/4T, 1/8, 1/8T, 1/16, 1/16T, 1/32, 1/32T or 1/64 of a whole note. **Swing**
+  (50–75 %) delays every second clock to that share of the pair (66 %: a triplet shuffle). **Length** 1–8 steps.
+  **Direction** Forward, Reverse, Ping-Pong (its ends once) or Random. **Chance** lets each step sound with that
+  likelihood. **Quantize** snaps each Step Pitch to Semitones, Major, Minor, Minor Pent, Phrygian, Fifths or Octaves
+  (Off: as set; a tie goes up); a step's pitch text then shows the snapped pitch beside it ("+1.0 st (+2)").
+- **Gate Type**: Rest (the playhead moves on), Voice (the oscillators), Perc (the percussion alone through the VCA)
+  or Both. A voiced step in AR holds for half of the swung interval to the next; AD and Perc run their own course.
+  Steps play at C4 plus their Pitch, with their Velocity.
+- **On the host's clock** the sequence lines up with the song: step 1 at the song's top, the steps counted on the
+  grid from there. A Play from mid-song plays the step the song is in, at once if it began less than 128 frames
+  before (one hdslaveOS block, whatever the host's blocks are), else from the next clock. A locate or a loop
+  lines it up again. A loop whose wrap falls inside a block (the host tells it a block late) is recognised: the step
+  that played at the loop's end stands for its start and is not played twice. A place that moves by less than a
+  block, or by less than a sixteenth of a beat without passing a clock, is followed as it is (jitter). Stop releases the steps' gates (a Drone latch
+  stays). Seq Run, Seq Sync Host or Sequence chosen while the song plays wait for the next clock on the grid.
+- **Chance and Random are drawn from the clock's number**, so the same place in a song plays the same steps every
+  time, at any block size.
+- **The page's Play, Stop and Reset** (for Phase 3's pages; in the engine and its tests now): in Host sync with the
+  host standing still, Play previews the sequence on Echelon's own clock at the host's tempo, from step 1, whether
+  Seq Run is on or not. When the host plays, it takes the clock over at its place with one hit on that frame and the
+  sequence plays on with the song; the host's Stop or the page's Stop ends it. Reset makes the next step step 1.
+- **Audition**: in Sequence a MIDI note plays a step as the MPC lays its pads out: 16 keys a bank from note 36, pads
+  1–8 and 9–16 both steps 1–8, each bank an octave (banks −2 to +3). It plays the step's Pitch, Gate Type and
+  Velocity (times the note's), a Rest as a Voice, and leaves the playhead and the pattern as they are.
+- **Drone and the sequencer** (L3): in Env Mode Drone the first voiced step latches the drone; each step after it
+  retunes the latch and restarts the envelope (moving F1, Character and Spread), while the level holds. Seq Run off
+  keeps the latch.
+- **Copy Step, Paste and Undo** (`src/steps.h`, for the pages) take a step's three values and write them to another;
+  Undo restores the pasted step once, until another edit to it (a host echoing the pasted values back is not one) or
+  a load.
+- **Keeping awake**: while its own clock runs (Free, a preview), the plug-in asks the host for every next block, so
+  hdslaveOS's idle gate does not put it to sleep between hits.
 
 ### The lineage changes (0.2.0)
 
@@ -101,15 +156,18 @@ compare by measurement (the previews' 05–07; the numbers are in the lineage ch
 | L4 | A deeper, slower percussion fall | Patch 9: the excess over its pitch shrinks about 2.7 × every 40 ms; 10 dB down at 150 ms | 2.69 × every 40 ms; 8.6 dB down from +25 to +155 ms (Perc Decay 0.85, a 0.9 s fall to −60 dB) |
 
 Where they still differ: patch 5's partials each have a component at twice their frequency, at about the same level,
-which none of 0.2.0's models makes (a saw or an asymmetric fold would; Strings is Phase 2); the tone's odd harmonics
+which none of 0.2.0's models makes (a saw or an asymmetric fold would; 0.3.0's Strings is a saw, but its Spread is
+harmonic, and Chiptune's pulses away from 50 % have even harmonics; neither has been compared with the demo yet); the
+tone's odd harmonics
 are weaker (third −20 dB against −13, fifth −42 against −29); and the stack under it must be quiet (Osc Level 0.15)
 for the tone to stay put, or it pulls the tone toward the stack's harmonics.
 
 ## Documented and inferred
 
 From the manual ([Quadrantid Swarm User Manual v2, printed pages 3–7](https://www.rawvoltage.wien/pdf-attachments/swarm%20manual%20online%20v2.pdf#page=2)):
-the eight models, their waveforms (Organ sines; Reed eight pairs, the second slightly detuned; Metal sines with a
-ninth modulating them; Noise digital pitched noise) and their Character functions, Mono Spread (harmonic on Organ
+the eight models, their waveforms (Organ sines; Strings saws; Drone triangles; Reed eight pairs, the second slightly
+detuned; Metal sines with a ninth modulating them; Chiptune squares with PWM from a modulating LFO; Grain granular
+generators based on sine wavelets; Noise digital pitched noise) and their Character functions, Mono Spread (harmonic on Organ
 and Strings, inharmonic on the others), the separate percussion source and its decay, the filter pair, the AD and AR
 envelope, the eight touch keys, the spring with its return, the step controls, and the signal-flow diagram (the
 panel agrees with it: VCA OUT feeds the spring's input). The manual's envelope has no Drone mode: there a drone is
@@ -131,7 +189,15 @@ interval's range (0–12 semitones) and which models take it (all but Organ and 
 model that cannot be told); that the 241.5 Hz tone is a filter or the loop sustaining itself (one oscillator held at
 a pot-set pitch fits the audio too); the saturating filter (a damping that grows with the square of the band-pass
 state, a Van der Pol oscillator) and where it starts (80 %); the return's limiter and its levels; the percussion's
-start at ten times its pitch (the demo's kicks start at 340–470 Hz over a key near 40 Hz).
+start at ten times its pitch (the demo's kicks start at 340–470 Hz over a key near 40 Hz). In 0.3.0: PolyBLEP for
+the saws and pulses; Chiptune's PWM (a 0.5 Hz sine, the eight an eighth of a turn apart, ±42 % at full Character, the
+pulse's mean removed); Grain's window, its rates (6 Hz × 1.15ⁿ) and its phases (0.37 of a window apart); the
+Chiptune and Grain trims (below); the sequencer's details where the plan gives none: Seq Rate as a tempo in BPM
+(30–300), the Clock Div list and Swing's range (as Anvil's), the Quantize scales, Run On mid-song waiting for the
+next clock, the preview's tempo (the host's) and its running whatever Seq Run is, MIDI auditioning steps in
+Sequence by the MPC's pad layout, a Rest auditioned as a Voice, the steps playing at C4, Drone's latch taken by the
+first voiced step, and that a Reset pressed before a Play or a jump is dropped (the later of the two lines the
+sequence up with the song's place; the plan gives both rules and not their order).
 
 ## Deliberate choices
 
@@ -155,6 +221,12 @@ start at ten times its pitch (the demo's kicks start at 340–470 Hz over a key 
 - **CC 123 releases MIDI notes only**; the Drone latch and the key plates stay (the plan: they end by their own
   Release or a sound-off path). CC 120, a choke of every key and a host sound-off fade everything out in 1.5 ms and
   clear the spring.
+- **Several clocks due at once play once.** If the place moves on past more than one clock without counting as a
+  jump (a place that crept on by less than a block in large blocks), only the latest plays, as Echelon never plays
+  a burst; the steps still count every clock, so the pattern stays on the bar. Anvil plays each one.
+- **A loop told a block late, with Random or Chance**: the step that played at the loop's end stands for its start,
+  so that one step was drawn from the end's clock number, not the start's; played straight through, the start's
+  number would have drawn it. Every later step is drawn as it would be.
 - **From rest, levels jump.** After 4,096 silent frames (the spring cleared), Osc Level, Perc Level, Spring Mix,
   Spring Return and Output take a new value at once instead of ramping, so settings sent with a note from silence
   are in place for it.
@@ -162,7 +234,7 @@ start at ten times its pitch (the demo's kicks start at 340–470 Hz over a key 
 ## Levels (measured, not judged)
 
 Every model at the same knob setting is not the same loudness, and the difference follows Character. RMS of a held
-note (C2, C3, C4, C5 averaged), Spread 0, spring off, 1–3 s:
+note (C2, C3, C4, C5 averaged), Spread 0, spring off, 1–3 s (Phase 1's four models; measured for 0.1.0):
 
 | Character | Organ | Reed | Metal | Noise |
 |---|---|---|---|---|
@@ -170,40 +242,68 @@ note (C2, C3, C4, C5 averaged), Spread 0, spring off, 1–3 s:
 | 0.15 (Init) | −13.5 dB | −10.6 dB | −8.6 dB | −18.2 dB |
 | 0.5 | −17.6 dB | −12.8 dB | −8.6 dB | −19.0 dB |
 
-The folds lose level as they rise; FM keeps it. No single trim levels them, so the model trims are left at 1 until
-the owner decides how level should follow Character. The table is the same in 0.2.0: at Spread 0 every model plays
-as before. In Chord, eight notes play about 7 dB louder than a Mono stack of the same model (Organ at Init: −14.4
-against −22.0 dB over 0.5–1.5 s). The previews as played differ by about 12 LU: Interval Stack −15.0, Stack Under a
-Filter Tone −16.7, Reed Chord −17.0, Folded Stack −19.3, Spring Drone −22.0, Metal Rhythm −26.1 LUFS (its hits
-peaking 23.8 dB over its loudness), Kicks −14.0.
+The folds lose level as they rise; FM keeps it. No single trim levels them, so Phase 1's four trims are left at 1
+until the owner decides how level should follow Character. The table is the same in 0.2.0 and 0.3.0: at Spread 0
+those models play as before.
+
+The four models 0.3.0 adds were set by measurement to Phase 1's four in a chord: RMS of eight held notes (C3 to C5)
+at Init, spring off, 0.5–1.5 s (`build/unit levels`). Before trimming, Strings and Drone sat among the four
+(−13.4 dBFS each, against −11.9 to −14.4), so they are left at 1; Chiptune came 4.25 dB over the four's mean
+(−13.35) and Grain 5.65 dB under, and are trimmed to it (× 0.6131, × 1.9165). Now, Chord and then Mono (a held C3):
+
+| | Organ | Strings | Drone | Reed | Metal | Chiptune | Grain | Noise |
+|---|---|---|---|---|---|---|---|---|
+| Chord | −14.4 | −13.4 | −13.4 | −13.6 | −11.9 | −13.2 | −13.4 | −13.5 dBFS |
+| Mono | −22.0 | **−28.3** | −18.3 | −18.3 | −16.7 | −18.0 | −16.2 | −17.9 dBFS |
+
+In Mono at Init, Strings plays 6.3 dB under Organ and about 10 dB under the rest: at Init's Spread its eight saws sit
+in the beating zone, started a little apart in phase, and their upper harmonics partly cancel. Chord is matched; how
+Mono should be is for the ear. Eight notes in Chord play 2.8 (Grain) to 7.6 dB (Organ) louder than a Mono stack of
+the same model, Strings 14.9 dB.
+The previews as played span 12 LU: Kicks −14.0, Interval Stack −15.0, Stack Under a Filter Tone −16.7, Reed Chord
+−17.0, Sequence Over a Drone −18.4, Drone Fifths −19.1, Folded Stack −19.3, Folded Strings −20.7, Spring Drone −22.0,
+Grain Cloud −23.0, Metal Steps −23.2, Chip Sequence −25.9, Metal Rhythm −26.1 LUFS (its hits peaking 23.8 dB over its
+loudness). Chip Sequence's Output is 0.85 (the others' 0.6–0.62): at 0.6 it played at −32.0 LUFS.
 
 ## Previews
 
-`../Previews/Echelon/` (on the author's machine): a folded stack, a Metal rhythm from a scripted pattern with
-Perc-only hits, an eight-note chord, a spring-fed drone, and three of the demo's patches recreated (an interval
-stack, a held stack under a self-oscillating filter's tone, kicks), as `.wav` and `.m4a`, each matched to −24.8 LUFS
-with peaks at or under −1 dBFS. 0.1.0's four are kept in `0.1.0/` beside them. Its README lists what each plays.
-They are rendered by `make render` (`tests/render.cpp`) and have not been listened to by the agent that made them.
+`../Previews/Echelon/` (on the author's machine), thirteen as `.wav` and `.m4a`, each matched to −24.9 LUFS with
+peaks at or under −1 dBFS: a folded stack, a Metal rhythm from a scripted pattern with Perc-only hits, an eight-note
+chord, a spring-fed drone, three of the demo's patches recreated (an interval stack, a held stack under a
+self-oscillating filter's tone, kicks), and 0.3.0's six: Folded Strings, Drone Fifths, Grain Cloud, the two sequence
+presets on a song's clock (Chip Sequence, Metal Steps), and a sequence moving a Drone latch. 01–07 are 0.2.0's takes,
+the same to within 0.1 dB of level and 16-bit rounding. 0.1.0's four are kept in `0.1.0/` beside them. Its README
+lists what each plays. They are rendered by `make render` (`tests/render.cpp`) and have not been listened to by the
+agent that made them.
 
 ## Cost
 
 **MPC Sample** (`tools/bench.sh`: callgrind, 48 kHz, 128-frame blocks; a block is about 4.8 M cycles of one
 1.8 GHz Cortex-A55). Hot modes: every part busy, both resonances high, Spring Return 0.7, every modulation moving, a
-retrigger every quarter second; Mono with all eight oscillators, Chord with eight notes held.
+retrigger every quarter second; Mono with all eight oscillators, Chord with eight notes held. Hot sequence: the hot
+Organ patch played by the sequencer on the song's clock in 32nd notes, swung, every step Both.
 
 | Mode | Instructions a block | Share at 1 IPC |
 |---|---|---|
-| hot Organ, Mono / Chord | 122,025 / 134,713 | 2.5 % / 2.8 % |
-| hot Reed, Mono / Chord | 120,925 / 140,393 | 2.5 % / 2.9 % |
-| hot Metal, Mono / Chord | 103,034 / 119,593 | 2.1 % / 2.5 % |
-| hot Noise, Mono / Chord | **243,942** / 140,057 | **5.1 %** / 2.9 % |
-| feedback: the hot modes with both resonances and Spring Return at 100 % | 103,034–**248,617** | 2.2–**5.2 %** |
-| typical (an Organ line at Init) | 121,477 | 2.5 % |
-| stopped | 6,090 | 0.1 % |
+| hot Organ, Mono / Chord | 119,030 / 131,802 | 2.5 % / 2.7 % |
+| hot Strings, Mono / Chord | 108,916 / 121,143 | 2.3 % / 2.5 % |
+| hot Drone, Mono / Chord | 107,555 / 120,829 | 2.2 % / 2.5 % |
+| hot Reed, Mono / Chord | 122,287 / 137,507 | 2.5 % / 2.9 % |
+| hot Metal, Mono / Chord | 101,982 / 116,461 | 2.1 % / 2.4 % |
+| hot Chiptune, Mono / Chord | 96,364 / 106,474 | 2.0 % / 2.2 % |
+| hot Grain, Mono / Chord | 101,836 / 115,481 | 2.1 % / 2.4 % |
+| hot Noise, Mono / Chord | **239,810** / 132,746 | **5.0 %** / 2.8 % |
+| hot sequence | 124,498 | 2.6 % |
+| feedback: the hot modes with both resonances and Spring Return at 100 % | 101,329–**244,493** | 2.1–**5.1 %** |
+| typical (an Organ line at Init) | 118,443 | 2.5 % |
+| stopped | 6,353 | 0.1 % |
 
-0.2.0 costs 2–4 % more than 0.1.0 in most modes (the latch's own envelope, the percussion's fall, the interval's
-pitches). Hot Noise in Mono costs 55 % more: at full Spread the interval puts the upper oscillators 4–7 octaves over
-the root, where Noise's register runs at its cap. Past 80 % Resonance each filter takes a divide a sample.
+Against 0.2.0, the hot modes cost 1–5 % less (Reed in Mono 1 % more), typical 2.5 % less and stopped 4 % more (the
+sequencer's checks). Each oscillator loop is now compiled once a model, so a slot's samples no longer pass the choice
+of model each time: before that change, with eight models in the choice, hot Organ in Mono measured 129,473 (6 % over
+0.2.0). The new models cost no more than Phase 1's. Hot Noise in Mono stays the dearest: at full Spread the interval puts the
+upper oscillators 4–7 octaves over the root, where Noise's register runs at its cap. Past 80 % Resonance each filter
+takes a divide a sample.
 
 **SP-16** (`tools/bench-sp16.sh`: guest instructions under qemu-arm as a Cortex-A9, 44.1 kHz, 64-frame callbacks;
 a callback is about 1.445 M cycles of the 996 MHz A9). Guest instructions are not cycles: soft-float libm, cache
@@ -211,16 +311,22 @@ misses and stalls are not counted, so the share at one instruction a cycle is a 
 
 | Mode | Average a callback | Largest | Share (average / largest) |
 |---|---|---|---|
-| hot Organ, Mono / Chord | 86,257 / 91,450 | 91,394 / 97,093 | 6.0 / 6.3 %, 6.3 / 6.7 % |
-| hot Reed, Mono / Chord | 87,118 / 95,065 | 91,999 / 100,163 | 6.0 / 6.6 %, 6.4 / 6.9 % |
-| hot Metal, Mono / Chord | 69,038 / 74,985 | 73,599 / 80,039 | 4.8 / 5.2 %, 5.1 / 5.5 % |
-| hot Noise, Mono / Chord | 135,675 / 81,023 | **164,762** / 87,653 | 9.4 / 5.6 %, **11.4** / 6.1 % |
-| feedback: Organ Chord, Reed Chord, Noise Mono | 94,458 / 98,150 / 138,765 | 99,600 / 103,147 / **168,236** | 6.5 / 6.8 / 9.6 %, 6.9 / 7.1 / **11.6** % |
-| typical | 85,982 | 90,681 | 6.0 %, 6.3 % |
-| stopped | 3,767 | 3,796 | 0.3 % |
+| hot Organ, Mono / Chord | 82,072 / 87,377 | 87,342 / 93,174 | 5.7 / 6.0 %, 6.0 / 6.4 % |
+| hot Strings, Mono / Chord | 71,402 / 76,439 | 77,052 / 82,166 | 4.9 / 5.3 %, 5.3 / 5.7 % |
+| hot Drone, Mono / Chord | 71,418 / 77,288 | 76,863 / 83,251 | 4.9 / 5.3 %, 5.3 / 5.8 % |
+| hot Reed, Mono / Chord | 78,577 / 85,942 | 83,431 / 90,963 | 5.4 / 5.9 %, 5.8 / 6.3 % |
+| hot Metal, Mono / Chord | 64,993 / 72,191 | 69,803 / 77,411 | 4.5 / 5.0 %, 4.8 / 5.4 % |
+| hot Chiptune, Mono / Chord | 63,262 / 67,637 | 69,670 / 73,476 | 4.4 / 4.7 %, 4.8 / 5.1 % |
+| hot Grain, Mono / Chord | 65,167 / 72,084 | 69,833 / 77,745 | 4.5 / 5.0 %, 4.8 / 5.4 % |
+| hot Noise, Mono / Chord | 132,940 / 78,209 | **162,244** / 85,012 | 9.2 / 5.4 %, **11.2** / 5.9 % |
+| hot sequence | 86,069 | 90,926 | 6.0 %, 6.3 % |
+| feedback: Organ Chord, Reed Chord, Noise Mono, Grain Chord | 90,385 / 89,027 / 136,030 / 75,504 | 95,629 / 93,973 / **165,718** / 80,863 | 6.3 / 6.2 / 9.4 / 5.2 %, 6.6 / 6.5 / **11.5** / 5.6 % |
+| typical | 81,777 | 86,612 | 5.7 %, 6.0 % |
+| stopped | 3,887 | 3,916 | 0.3 % |
 
-The first callback, where a patch's values all arrive at once, is counted apart: 89k–186k in the playing modes
-(12.9 % at most).
+On the SP-16 the hot modes are 2–10 % under 0.2.0 (Reed the most) and typical 5 %, for the same reason; stopped is
+3 % over. The first callback, where a patch's values all arrive at once, is counted apart: 85k–184k in the playing
+modes (12.7 % at most).
 
 **The strands (decision D5, still open).** `tests/strands.cpp` draws the eight strands of the planned pages over the
 whole page, in three tiers, each including the one before. It is a stand-in for measuring, not the page: plain
@@ -242,16 +348,29 @@ runs, and how often, is the owner's choice.
 
 `./build.sh` builds `build/Echelon.clap` in the `melodee-builder` image (Colima VM `melodee`) and runs `make test`:
 
-- `tests/unit.cpp`: the engine on its own: the Drone latch and its hold, the key plates, Chord's slots, the
-  Perc-only VCA, Spring Ping, the fallback models, Spread's interval, the filters' own tone (pitch, level, rest),
-  the runaway's level and the limiter's start, the percussion's fall.
+- `tests/unit.cpp`: the engine on its own: the Drone latch and its hold, the key plates (with held MIDI notes),
+  Chord's slots, the Perc-only VCA, Spring Ping, the eight models (harmonics, Chiptune's offset, Grain's bursts, all
+  eight at their extremes), Spread's interval, the filters' own tone (pitch, level, rest), the runaway's level and
+  the limiter's start, the percussion's fall; the sequencer: its clock, swing, Seq Rate, Perc from silence, the step
+  gate's length, Reset, Run off and on, the four directions and Chance (the same song, the same steps), the host's
+  Play mid-song, Stop, locate, a late loop wrap at 44.1 kHz, jitter of 0.002 and 0.03 beats, Clock Div on and off
+  the grid, the preview and its hand-over, Audition, Drone under steps, Copy/Paste/Undo, the three random LFO shapes,
+  and the second review's cases (a key plate in Sequence, Seq Sync to Host between transport calls, the own clock's
+  place at any block size, the preview outside Sequence, Reset then Play, clocks passed at once, Clock Div mid-run).
 - `tests/host.cpp`: the built plug-in loaded from its file and played as hdslaveOS plays it: parameters and their
   texts (Spread's "st" and "%"), no hardware names, state and presets, block sizes 1/37/64/128/4096 alike, same-frame
   notes and on-on-off, the host's silence storm, loads taken whole or not at all, settings sent with a note, the
   feedback (dies away up to 75 %, runs away and holds past it, silent after CC 120), Width, pitch at 44.1/48/96 kHz,
-  the tail.
-- `tests/fingerprint.cpp`: 64 scenarios hashed to the bit against `tests/fingerprint.txt`; each block-size twin must
-  match its 128-frame scenario.
+  the tail; all 72 parameters at their fixed ids and their texts, the state (72 pairs) and twelve presets; the
+  sequence through the process call alike at blocks 1/37/64/128/4096 on both clocks, its own clock asking for every
+  block (and none on the host's clock stopped), a flush that starts it asking too, a CC storm.
+- `tests/fingerprint.cpp`: 107 scenarios hashed to the bit against `tests/fingerprint.txt`; each block-size twin must
+  match its 128-frame scenario. 0.3.0 added 43 (the five presets, the sequencer on the host's clock with Stop and a
+  jump, the song straight through, Free, a late wrap at 44.1 kHz, jitter, eight random patches over all 72
+  parameters, block twins and 44.1/96 kHz twins) and changed 25, all of them by the new models: the eight
+  `model-<new model>` scenarios, which played Organ's sound before, and 17 random ones whose drawn Model is one of the
+  four (a build in which those four still play Organ, with their trims at 1, changes none of the 64). Reed Chord's
+  hashes did not move.
 
 `./build.sh sanitize` runs them under AddressSanitizer and UBSan. `make sp16 sp16-test` in `sp16-toolchain:gcc11-egl`
 builds the ARMv7-A object (`build/Echelon-sp16.clap`, glibc 2.13 symbols) and runs the host tests on it under
@@ -259,7 +378,12 @@ qemu-arm. Each of five deliberately broken builds (the Drone gate, CC 123 cleari
 restarted per segment, a tripled Return) fails at least one test or fingerprint scenario, and so does each of
 thirteen that undo one part of the lineage changes (the interval; the filter's saturation, its negative damping, its
 seed, 0.2.0's first saturation level; Phase 1's Return top, no return limiter, a limiter not scaled by the filters, a
-limiter below 75 %, no loop seed; the envelope opening the VCA in Drone, no restart when latched; Phase 1's fall).
+limiter below 75 %, no loop seed; the envelope opening the VCA in Drone, no restart when latched; Phase 1's fall),
+and each of sixteen for the sequencer and the new models (a late wrap replayed, swing ignored, Chance by frame,
+jitter taken as jumps, no keep-awake, the preview not handed over, a gate the whole interval, Chiptune's offset kept,
+Quantize ties down, a host echo ending Undo, Audition moving the playhead, Stop keeping the gate, a regrid skipping
+the due step, Reset ignored, Free ignoring Seq Rate, the step gate not held). Each test for the second review's
+findings failed on the build before its fix, and the Clock Div one fails when the regrid keeps the old grid's count.
 
 ## Install
 

@@ -1,6 +1,7 @@
 // Echelon's host tests: the built plug-in, loaded from its file and played as hdslaveOS plays it
 // (../Workflow/host-facts.md, "Tests every plug-in should have for these"), plus its own contract: parameters, state,
-// presets, feedback that dies away below the self-oscillation points and holds above them.
+// presets, feedback that dies away below the self-oscillation points and holds above them, and the sequencer as the
+// host's transport drives it (0.3.0).
 //   host PLUGIN.clap LOADHOOK.clap
 #include "harness.h"
 
@@ -38,7 +39,9 @@ constexpr uint32_t playMode = 0, model = 1, tune = 2, spread = 3, character = 4,
                    f2Cutoff = 15, f2Resonance = 16, keyTrack = 17, envMode = 18, attack = 19, decayRelease = 20, chordRetrig = 21,
                    envToF1 = 22, envToCharacter = 23, lfoShape = 24, lfoRate = 25, lfoSync = 26, lfoSlew = 27, lfoToPitch = 28,
                    lfoToF2 = 29, lfoToSpread = 30, lfoToCharacter = 31, envToSpread = 32, springMix = 33, springReturn = 34,
-                   springWidth = 35, springTone = 36, springDecay = 37, output = 38, step1Pitch = 48, step8Velocity = 71;
+                   springWidth = 35, springTone = 36, springDecay = 37, output = 38, seqRun = 39, seqRate = 40, clockDiv = 41,
+                   seqSync = 42, swing = 43, chance = 44, length = 45, direction = 46, quantize = 47, step1Pitch = 48, step1Gate = 49,
+                   step8Velocity = 71;
 }
 
 std::vector<float> L, R;
@@ -87,7 +90,7 @@ void testParams()
     Host host;
     Instance p (library, &host.clap);
     const uint32_t n = p.params->count (p.plugin);
-    check (n == 63, "63 parameters (%u)", n);
+    check (n == 72, "72 parameters (%u)", n);
     check (n % 3 == 0, "rows of three");
     std::set<clap_id> seen;
     for (uint32_t i = 0; i < n; ++i)
@@ -95,7 +98,7 @@ void testParams()
         clap_param_info info {};
         check (p.params->get_info (p.plugin, i, &info), "info %u", i);
         check (seen.insert (info.id).second, "id %u once", info.id);
-        check (info.id < 72 && (info.id < 39 || info.id > 47), "id %u in the contract and not a Phase 2 one", info.id);
+        check (info.id == i, "id %u at index %u: the contract's order", info.id, i);
         check (info.default_value >= info.min_value && info.default_value <= info.max_value, "%s's default in range", info.name);
         double v = -1.0;
         check (p.params->get_value (p.plugin, info.id, &v) && v == info.default_value, "%s starts at its default (Init)", info.name);
@@ -134,6 +137,24 @@ void testParams()
     p.params->value_to_text (p.plugin, id::spread, 0.5, text, sizeof (text));
     check (std::strcmp (text, "50 %") == 0, "Organ's Spread 0.5 reads 50 %% (%s)", text);
     check (host.callbacks > 0, "a Model change asks for the texts to be read again");
+    // The sequencer's texts: a quantized step pitch reads its sounding offset after the raw one; Step CV's rate per step.
+    auto textOf = [&] (uint32_t pid, double v) {
+        char t[256] = {};
+        p.params->value_to_text (p.plugin, pid, v, t, sizeof (t));
+        return std::string (t);
+    };
+    check (textOf (id::step1Pitch, 1.0) == "+1.0 st", "an unquantized step reads +1.0 st (%s)", textOf (id::step1Pitch, 1.0).c_str());
+    const int before = host.callbacks;
+    p.render (128, 128, { param (256, id::quantize, 2) }, L, R);
+    check (textOf (id::step1Pitch, 1.0) == "+1.0 st (+2)", "Major: +1.0 st sounds +2 (%s)", textOf (id::step1Pitch, 1.0).c_str());
+    check (host.callbacks > before, "a Quantize change asks for the texts again");
+    check (textOf (id::seqRate, 120.0) == "120.0 BPM" && textOf (id::length, 5.0) == "5 steps" && textOf (id::clockDiv, 6.0) == "1/16T",
+           "Seq Rate, Length and Clock Div read as such (%s, %s, %s)", textOf (id::seqRate, 120.0).c_str(), textOf (id::length, 5.0).c_str(),
+           textOf (id::clockDiv, 6.0).c_str());
+    p.render (128, 128, { param (384, id::lfoShape, 7) }, L, R);
+    check (textOf (id::lfoRate, 0.45).find ("/step") != std::string::npos, "Step CV's rate reads per step (%s)", textOf (id::lfoRate, 0.45).c_str());
+    double model = -1.0;
+    check (p.params->text_to_value (p.plugin, id::model, "Grain (soon)", &model) && model == 6.0, "an 0.2.0 text \"Grain (soon)\" reads back");
 }
 
 // --- State and presets ------------------------------------------------------------------------------------------
@@ -146,7 +167,25 @@ void testState()
     clearOut();
     a.render (256, 128, { param (0, id::f1Cutoff, 0.37), param (0, id::model, 3), param (0, id::step1Pitch, -7.25) }, L, R);
     const auto bytes = a.save();
-    check (bytes.size() == 12 + 63 * 8 && std::memcmp (bytes.data(), "ECHL", 4) == 0, "ECHL, version, count, 63 pairs (%zu bytes)", bytes.size());
+    check (bytes.size() == 12 + 72 * 8 && std::memcmp (bytes.data(), "ECHL", 4) == 0, "ECHL, version, count, 72 pairs (%zu bytes)", bytes.size());
+    // The bytes themselves, the same on every target (this test runs on AArch64 and, under qemu, on the SP-16's ARMv7):
+    // the tag, version 1, the count, then each id and value as little-endian 32-bit words in the contract's order.
+    bool layout = bytes.size() == 12 + 72 * 8 && bytes[4] == 1 && bytes[5] == 0 && bytes[8] == 72 && bytes[9] == 0;
+    for (uint32_t i = 0; layout && i < 72; ++i)
+    {
+        const uint8_t* at = bytes.data() + 12 + 8 * i;
+        uint32_t pid = 0, bits = 0;
+        for (int b = 3; b >= 0; --b)
+            pid = pid << 8 | at[b], bits = bits << 8 | at[4 + b];
+        float v;
+        std::memcpy (&v, &bits, 4);
+        double now = -1.0;
+        a.params->get_value (a.plugin, pid, &now);
+        layout = pid == i && (double) v == now;
+    }
+    check (layout, "the bytes: ECHL, 1, 72, then (id, value) little-endian in order");
+    check (fnv (0xcbf29ce484222325ull, bytes.data(), bytes.size()) == 0xe8389e4d636c7fd3ull, "the same bytes on every target (%016llx)",
+           (unsigned long long) fnv (0xcbf29ce484222325ull, bytes.data(), bytes.size()));
     Instance b (library, &host.clap);
     check (b.load (bytes), "loads");
     check (b.value ("F1 Cutoff") == a.value ("F1 Cutoff") && b.value ("Model") == 3.0 && b.value ("Step 1 Pitch") == -7.25, "values back");
@@ -161,7 +200,7 @@ void testState()
     bad[4] = 2;
     check (! b.load (bad), "a newer version refused");
     std::vector<uint8_t> partial { 'E', 'C', 'H', 'L', 1, 0, 0, 0, 2, 0, 0, 0 };
-    const uint32_t unknown = 44, cutoff = id::f2Cutoff;
+    const uint32_t unknown = 4444, cutoff = id::f2Cutoff;
     const float v1 = 0.5f, v2 = 0.25f;
     for (auto [i, v] : { std::pair<uint32_t, float> { unknown, v1 }, std::pair<uint32_t, float> { cutoff, v2 } })
     {
@@ -215,7 +254,7 @@ void testPresets()
     r.add_extra_info = [] (const clap_preset_discovery_metadata_receiver*, const char*, const char*) {};
     provider->get_metadata (provider, CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN, nullptr, &r);
     provider->destroy (provider);
-    check (got.keys.size() == 7, "seven presets (%zu)", got.keys.size());
+    check (got.keys.size() == 12, "twelve presets (%zu)", got.keys.size());
     Host host;
     for (const auto& key : got.keys)
     {
@@ -509,6 +548,84 @@ void testWidth()
 }
 
 // Sample rates the host may use: 44.1 kHz (the MPC's default) and 48 kHz play the same notes at the same pitch.
+// --- The sequencer through the process call (0.3.0) -------------------------------------------------------------
+// The same sequence at every block size, on the host's clock and on its own; its own clock asks the host for each next
+// block (host-facts, "Sleep"); the host's silence in a storm, the sequence playing on after it.
+void testSequencer()
+{
+    testName = "sequencer";
+    const std::vector<Event> pattern { param (0, id::playMode, 2), param (0, id::springMix, 0.3), param (0, id::step1Gate + 3, 3),
+                                       param (0, id::percLevel, 0.6), param (0, id::swing, 0.62), param (0, id::chance, 0.8),
+                                       param (0, id::seqRun, 1), param (30011, id::clockDiv, 4), param (60000, id::direction, 2),
+                                       param (77777, id::quantize, 4), on (50000, 41), off (53000, 41) };
+    for (int free = 0; free < 2; ++free)
+    {
+        uint64_t first = 0;
+        for (uint32_t block : { 128u, 1u, 37u, 64u, 4096u })
+        {
+            Host host;
+            Instance p (library, &host.clap);
+            p.activate (48000.0, block);
+            clearOut();
+            auto events = pattern;
+            events.push_back (param (0, id::seqSync, free));
+            p.render (120000, block, events, L, R);
+            const uint64_t h = hashOf (L, R);
+            if (block == 128)
+                first = h, check (finite (L) && peakOf (L) > 0.05f, "%s: the sequence sounds", free ? "Free" : "Host");
+            else
+                check (h == first, "%s: block %u plays as 128", free ? "Free" : "Host", block);
+        }
+    }
+    {
+        // Free with the host stopped: a process request every block. Host sync with the host stopped: none.
+        Host host;
+        Instance p (library, &host.clap);
+        p.activate();
+        clearOut();
+        p.render (12800, 128, { param (0, id::playMode, 2), param (0, id::seqSync, 1), param (0, id::seqRun, 1) }, L, R, nullptr);
+        check (host.processes >= 99 && peakOf (L) > 0.05f, "its own clock keeps the plug-in awake (%d requests)", host.processes);
+        Host quiet;
+        Instance q (library, &quiet.clap);
+        q.activate();
+        clearOut();
+        q.render (12800, 128, { param (0, id::playMode, 2), param (0, id::seqRun, 1) }, L, R, nullptr);
+        check (quiet.processes == 0 && peakOf (L) == 0.0f, "the host's clock stopped: silent, no requests (%d)", quiet.processes);
+    }
+    {
+        // A flush while active that starts the own clock (Seq Run on in Free sync) asks for the next block: a host
+        // that flushes while not processing would otherwise leave the clock unstarted.
+        Host host;
+        Instance p (library, &host.clap);
+        p.activate();
+        clearOut();
+        p.render (1280, 128, { param (0, id::playMode, 2), param (0, id::seqSync, 1) }, L, R, nullptr);
+        host.processes = 0;
+        clap_event_param_value v {};
+        v.header.size = sizeof (v), v.header.time = 0, v.header.space_id = CLAP_CORE_EVENT_SPACE_ID, v.header.type = CLAP_EVENT_PARAM_VALUE;
+        v.param_id = id::seqRun, v.note_id = -1, v.port_index = -1, v.channel = -1, v.key = -1, v.value = 1.0;
+        const clap_input_events in { &v, [] (const clap_input_events*) -> uint32_t { return 1; },
+                                     [] (const clap_input_events* l, uint32_t) { return (const clap_event_header*) l->ctx; } };
+        const clap_output_events out { nullptr, [] (const clap_output_events*, const clap_event_header*) { return true; } };
+        p.params->flush (p.plugin, &in, &out);
+        check (host.processes >= 1, "a flush that starts the own clock asks for a block (%d requests)", host.processes);
+    }
+    {
+        // The host's silence on every frame for 0.1 s while the sequence plays: nothing sounds through it, nothing breaks,
+        // and the sequence plays on after it.
+        Host host;
+        Instance p (library, &host.clap);
+        p.activate();
+        clearOut();
+        std::vector<Event> e { param (0, id::playMode, 2), param (0, id::seqRun, 1), param (0, id::springMix, 0.5) };
+        for (uint64_t f = 24000; f < 28800; ++f)
+            e.push_back (midi (f, 0xb0, (uint8_t) (f % 3 == 0 ? 120 : f % 3 == 1 ? 121 : 123), 0));
+        p.render (60000, 128, e, L, R);
+        check (finite (L) && finite (R) && peakOf (L, 24000 + 240, 28800) < 1e-6f, "silent through the storm (%g)", peakOf (L, 24000 + 240, 28800));
+        check (peakOf (L, 30000, 60000) > 0.05f, "and the sequence plays on after it");
+    }
+}
+
 void testRates()
 {
     testName = "rates";
@@ -559,6 +676,7 @@ int main (int argc, char** argv)
     testWidth();
     testRates();
     testTail();
+    testSequencer();
     std::printf ("host: %d checks, %d failed\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

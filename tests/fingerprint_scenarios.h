@@ -14,6 +14,19 @@ const std::vector<std::string> order01 {
     "Step 5 Pitch", "Step 5 Gate Type", "Step 5 Velocity", "Step 6 Pitch", "Step 6 Gate Type", "Step 6 Velocity", "Step 7 Pitch",
     "Step 7 Gate Type", "Step 7 Velocity", "Step 8 Pitch", "Step 8 Gate Type", "Step 8 Velocity" };
 
+// What has grown since 0.1.0: Play Mode's list (Sequence, 0.3.0).
+const std::map<std::string, double> ranges01 { { "Play Mode", 1.0 } };
+
+// The parameters of Echelon 0.3.0: all 72, the sequencer's nine in their place (ids 39-47).
+std::vector<std::string> order03()
+{
+    std::vector<std::string> names (order01.begin(), order01.begin() + 39);
+    for (const char* n : { "Seq Run", "Seq Rate", "Clock Div", "Seq Sync", "Swing", "Chance", "Length", "Direction", "Quantize" })
+        names.push_back (n);
+    names.insert (names.end(), order01.begin() + 39, order01.end());
+    return names;
+}
+
 // A phrase that suits every preset: a held low note, a line over it with overlaps and a re-pressed key, a same-frame
 // pair, then rests long enough to hear the spring.
 std::vector<Event> phrase()
@@ -37,7 +50,8 @@ std::vector<Event> chord()
 std::vector<Scenario> scenarios()
 {
     std::vector<Scenario> list;
-    for (const char* key : { "init", "folded-stack", "metal-rhythm", "reed-chord", "step-cv-sweep", "spring-drone", "noise-comb" })
+    for (const char* key : { "init", "folded-stack", "metal-rhythm", "reed-chord", "step-cv-sweep", "spring-drone", "noise-comb",
+                             "folded-strings", "drone-fifths", "chip-sequence", "grain-cloud", "metal-steps" })
     {
         Scenario s;
         s.name = std::string ("preset-") + key;
@@ -113,7 +127,7 @@ std::vector<Scenario> scenarios()
     {
         Scenario s;
         s.name = "random-" + std::to_string (r);
-        s.values = randomValues (2000 + r, order01);
+        s.values = randomValues (2000 + r, order01, ranges01);
         s.values.push_back ({ "Output", 0.5 });
         s.seconds = 3.0, s.bpm = 140.0;
         s.events = { on (11, 48), on (6007, 55, 0.6), off (24000, 48), on (30011, 60), param (40009, 13, 0.3), off (60000, 55),
@@ -166,9 +180,86 @@ std::vector<Scenario> scenarios()
         s.seconds = 4.0;
         list.push_back (s);
     }
-    // Other block sizes (each the same sound as its 128-frame twin) and other rates.
-    for (const char* base : { "random-0", "drone-latch", "preset-reed-chord", "self-oscillation", "return-runaway" })
-        for (uint32_t block : { 1u, 37u, 4096u })
+    // 0.3.0: the sequencer. On the host's clock: swing, Chance, Ping-Pong, Quantize, every Gate Type, Perc on, Clock
+    // Div changed on a step, a note auditioning, the song stopping and starting again from bar 5.
+    {
+        Scenario s;
+        s.name = "seq-host";
+        s.values = { { "Play Mode", 2 }, { "Seq Run", 1 }, { "Swing", 0.62 }, { "Chance", 0.75 }, { "Direction", 2 }, { "Quantize", 3 },
+                     { "Perc Level", 0.6 }, { "Step 2 Gate Type", 2 }, { "Step 4 Gate Type", 3 }, { "Step 6 Gate Type", 0 },
+                     { "Step 3 Pitch", 1.0 }, { "Spring Mix", 0.3 }, { "Length", 7 } };
+        s.events = { param (48000, 41, 3), on (60011, 38, 0.9), off (64000, 38), param (96000, 41, 7) };
+        s.transport = [] (uint64_t frame, double rate, double) {
+            const double t = (double) frame / rate;
+            if (t < 3.0)
+                return Place { true, t * 2.0 };
+            if (t < 3.5)
+                return Place { false, 6.0 };
+            return Place { true, 16.0 + (t - 3.5) * 2.0 };
+        };
+        list.push_back (s);
+    }
+    // The song playing straight through (no transport change, so the same at every block size): the same pattern,
+    // Clock Div changed on a step and off one, Direction and Quantize moved, a note auditioning.
+    {
+        Scenario s;
+        s.name = "seq-song";
+        s.values = { { "Play Mode", 2 }, { "Seq Run", 1 }, { "Swing", 0.58 }, { "Chance", 0.8 }, { "Perc Level", 0.5 },
+                     { "Step 3 Gate Type", 3 }, { "Step 7 Gate Type", 2 }, { "Step 5 Pitch", -3.3 }, { "Model", 3 } };
+        s.events = { param (48000, 41, 3), param (54000, 41, 5), on (60011, 39, 0.9), off (64000, 39), param (72000, 46, 2),
+                     param (100000, 47, 6), param (120000, 41, 9) };
+        list.push_back (s);
+    }
+    // On its own clock (Free): Seq Rate, Reverse, Drone latched by the first step, the steps moving it (L3), Run off.
+    {
+        Scenario s;
+        s.name = "seq-free";
+        s.values = { { "Play Mode", 2 }, { "Seq Sync", 1 }, { "Seq Rate", 97.0 }, { "Clock Div", 3 }, { "Direction", 1 },
+                     { "Env Mode", 2 }, { "Env to F1", 0.5 }, { "F1 Cutoff", 0.4 }, { "Model", 2 }, { "Seq Run", 1 } };
+        s.events = { param (150000, 39, 0), on (200000, 45), off (210000, 45) };
+        s.transport = nullptr;
+        list.push_back (s);
+    }
+    // A one-bar loop at 44.1 kHz whose end falls inside a block (told a block late), Random direction.
+    {
+        Scenario s;
+        s.name = "seq-late-wrap";
+        s.rate = 44100.0;
+        s.values = { { "Play Mode", 2 }, { "Seq Run", 1 }, { "Direction", 3 }, { "Model", 5 }, { "Env Mode", 0 }, { "Character", 0.5 } };
+        s.transport = [] (uint64_t frame, double rate, double) { return Place { true, std::fmod ((double) frame * 2.0 / rate, 4.0) }; };
+        list.push_back (s);
+    }
+    // The song's place up to 0.002 of a quarter off a straight line, as a host working it out from ticks gives it.
+    {
+        Scenario s;
+        s.name = "seq-jitter";
+        s.values = { { "Play Mode", 2 }, { "Seq Run", 1 }, { "Model", 6 }, { "Clock Div", 7 } };
+        s.transport = [] (uint64_t frame, double rate, double) {
+            return Place { true, (double) frame * 2.0 / rate + (frame == 0 ? 0.0 : 0.002 * std::sin ((double) frame * 0.0137)) };
+        };
+        list.push_back (s);
+    }
+    // Random settings over all 72 parameters (the sequencer's among them), the song playing.
+    {
+        const auto names = order03();
+        for (uint32_t r = 0; r < 8; ++r)
+        {
+            Scenario s;
+            s.name = "random03-" + std::to_string (r);
+            s.values = randomValues (3000 + r, names);
+            s.values.push_back ({ "Output", 0.5 });
+            s.seconds = 3.0, s.bpm = 128.0;
+            s.events = { on (11, 48), on (6007, 55, 0.6), off (24000, 48), on (30011, 60), param (40009, 13, 0.3), off (60000, 55),
+                         param (70001, 1, (double) (r % 8)), param (70001, 0, (double) (r % 3)), on (70001, 52), param (81003, 41, (double) r),
+                         param (90007, 39, (double) ((r + 1) % 2)), off (100003, 60), off (110000, 52), on (121000, 45) };
+            list.push_back (s);
+        }
+    }
+    // Other block sizes (each the same sound as its 128-frame twin) and other rates. (A host tells its transport once a
+    // block, so a scenario whose song stops, jumps or wavers sounds where each block size hears it: none is twinned.)
+    for (const char* base : { "random-0", "drone-latch", "preset-reed-chord", "self-oscillation", "return-runaway", "seq-song", "seq-free",
+                              "random03-0", "preset-metal-steps" })
+        for (uint32_t block : { 1u, 37u, 64u, 4096u })
         {
             Scenario s = *std::find_if (list.begin(), list.end(), [base] (const Scenario& x) { return x.name == base; });
             s.name = std::string (base) + "-block-" + std::to_string (block);
@@ -181,6 +272,13 @@ std::vector<Scenario> scenarios()
         s.name = "preset-folded-stack-" + std::to_string ((int) rate);
         s.rate = rate;
         list.push_back (s);
+        for (const char* base : { "seq-host", "preset-chip-sequence" })
+        {
+            Scenario q = *std::find_if (list.begin(), list.end(), [base] (const Scenario& x) { return x.name == base; });
+            q.name = std::string (base) + "-" + std::to_string ((int) rate);
+            q.rate = rate;
+            list.push_back (q);
+        }
     }
     return list;
 }

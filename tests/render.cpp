@@ -1,11 +1,13 @@
 // Echelon's preview renders (../Plans/echelon-synth-plan.md): Phase 1's four (a folded stack, a Metal rhythm played
 // from a scripted note pattern with Perc-only hits, an eight-note chord and a spring-fed drone) and Phase 2's three
 // after the lineage check (../Plans/echelon-lineage-check.md): an interval stack, a held stack under a self-sustaining
-// filter tone, and kicks. Each is a fresh engine at 48 kHz loaded with a factory preset as the plug-in loads one (the
-// lineage takes: Init with their own values on top), then played by events at exact frames (as a host's notes and
-// automation arrive). The seven are level-matched by measurement: each is scaled to the same gated loudness (an RMS
-// over 400 ms windows that leaves out silence, as in EBU R 128 without its K filter), as loud as the seven allow with
-// every peak at or under -1 dBFS. Nothing here judges how they sound.
+// filter tone, and kicks; and 0.3.0's six: one for each new model's preset, the two sequence presets on a song's clock,
+// and a sequence moving a Drone latch. Each is a fresh engine at 48 kHz loaded with a factory preset as the plug-in
+// loads one (Init with their own values on top where they say so), then played by events at exact frames (as a
+// host's notes and automation arrive), with the song playing at 120 BPM for the ones that set `song`. They are
+// level-matched by measurement: each is scaled to the same gated loudness (an RMS over 400 ms windows that leaves out
+// silence, as in EBU R 128 without its K filter), as loud as they all allow with every peak at or under -1 dBFS.
+// Nothing here judges how they sound.
 //   render OUTDIR
 #include "engine.h"
 #include "presets.h"
@@ -25,6 +27,7 @@ struct Take
 {
     std::string file, preset, what;
     double seconds;
+    bool song = false;                              // the song playing from its top at 120 BPM (the sequencer's clock)
     std::vector<std::pair<uint32_t, float>> values; // on top of the preset's, before the first frame
     std::vector<std::pair<uint64_t, std::function<void (Engine&)>>> events;
     std::vector<float> left, right;
@@ -55,6 +58,8 @@ void play (Take& t)
         uint64_t end = std::min<uint64_t> (frames, f + 128);
         if (next < t.events.size())
             end = std::min (end, t.events[next].first);
+        if (t.song) // a host's transport at each part of a block
+            e.transport (true, (double) f * 2.0 / rate, 120.0, (uint32_t) (end - f));
         e.render (t.left.data() + f, t.right.data() + f, (uint32_t) (end - f));
         f = end;
     }
@@ -111,7 +116,7 @@ float peakOf (const Take& t)
 int main (int argc, char** argv)
 {
     const std::string dir = argc > 1 ? argv[1] : "build/previews";
-    std::vector<Take> takes (7);
+    std::vector<Take> takes (13);
 
     // 1. A folded stack: the Organ stack in Mono, a slow line in C minor; Character swept up and back down, then
     //    Spread opened, so the folds bloom and the stack fans out into its harmonics.
@@ -231,9 +236,89 @@ int main (int argc, char** argv)
         }
     }
 
+    // 0.3.0. 8. Strings: the Folded Strings preset, a slow line; the folds opened and closed, then Spread fanned out.
+    {
+        Take& t = takes[7];
+        t.file = "08 Folded Strings", t.preset = "folded-strings", t.seconds = 20.0;
+        t.what = "Folded Strings preset, Mono Strings (AR, slow attack): a held line (A1 E2 C2 D2, 4 s each, legato); Character 0.45 to 0.9 "
+                 "and back to 0.3 over 0-12 s, then Spread 0.25 to 0.7 over 12-16 s; last note released at 16 s";
+        const int line[4] = { 33, 40, 36, 38 };
+        for (int i = 0; i < 4; ++i)
+            note (t, 4.0 * i, 4.0 * i + 4.02, line[i], 0.8f);
+        sweep (t, ParamId::character, 0.45f, 0.9f, 0.0, 6.0);
+        sweep (t, ParamId::character, 0.9f, 0.3f, 6.0, 12.0);
+        sweep (t, ParamId::spread, 0.25f, 0.7f, 12.0, 16.0);
+    }
+    // 9. Drone (the model) latched in Drone (the mode): triangles a fifth apart; each note moves the filter (L3).
+    {
+        Take& t = takes[8];
+        t.file = "09 Drone Fifths", t.preset = "drone-fifths", t.seconds = 24.0;
+        t.what = "Drone Fifths preset (Mono Drone model, Env Mode Drone, Spread a fifth): D2 latches at 0 s, then A1 at 5 s, F2 at 9 s, C2 at "
+                 "13 s, D2 at 16 s (each restarting the envelope, which opens F1); Character 0.3 to 0.75 over 4-16 s; the latch released at 19 s";
+        const int keys[5] = { 38, 33, 41, 36, 38 };
+        const double when[5] = { 0.0, 5.0, 9.0, 13.0, 16.0 };
+        for (int i = 0; i < 5; ++i)
+            note (t, when[i], when[i] + 0.3, keys[i], 0.75f);
+        sweep (t, ParamId::character, 0.3f, 0.75f, 4.0, 16.0);
+        t.events.push_back ({ at (19.0), [] (Engine& e) { e.droneRelease(); } });
+    }
+    // 10. Chip Sequence on the song's clock: swing raised, then Ping-Pong, then sixteenth triplets.
+    {
+        Take& t = takes[9];
+        t.file = "10 Chip Sequence", t.preset = "chip-sequence", t.seconds = 18.0;
+        t.song = true;
+        t.what = "Chip Sequence preset (Sequence, Chiptune, AD, Quantize Minor Pent, the song at 120 BPM in sixteenths): bars 1-2 as stored "
+                 "(Swing 56 %, Chance 90 %); Swing 66 % from bar 3; Direction Ping-Pong from bar 5; Clock Div 1/16T from bar 7; Character "
+                 "(PWM depth) 0.55 to 0.95 over bars 1-8; Seq Run off at 16 s and the tail";
+        t.events.push_back ({ at (4.0), [] (Engine& e) { e.set (ParamId::swing, 0.66f); } });
+        t.events.push_back ({ at (8.0), [] (Engine& e) { e.set (ParamId::direction, 2.0f); } });
+        t.events.push_back ({ at (12.0), [] (Engine& e) { e.set (ParamId::clockDiv, 6.0f); } });
+        t.events.push_back ({ at (16.0), [] (Engine& e) { e.set (ParamId::seqRun, 0.0f); } });
+        sweep (t, ParamId::character, 0.55f, 0.95f, 0.0, 16.0);
+    }
+    // 11. Grain Cloud: a held note and a fifth over it, the short delay and Spread moving.
+    {
+        Take& t = takes[10];
+        t.file = "11 Grain Cloud", t.preset = "grain-cloud", t.seconds = 20.0;
+        t.what = "Grain Cloud preset (Mono Grain, AR, slow attack): E2 held 0-8 s, B2 8-15 s; Character (the short delay) 0.3 to 0.8 over "
+                 "0-12 s; Spread 0.08 to 0.25 over 8-15 s; released at 15 s, the spring rings out";
+        note (t, 0.0, 8.02, 40, 0.8f);
+        note (t, 8.0, 15.0, 47, 0.8f);
+        sweep (t, ParamId::character, 0.3f, 0.8f, 0.0, 12.0);
+        sweep (t, ParamId::spread, 0.08f, 0.25f, 8.0, 15.0);
+    }
+    // 12. Metal Steps on the song's clock: Perc-only hits, Both on the accents, Chance thinning a few.
+    {
+        Take& t = takes[11];
+        t.file = "12 Metal Steps", t.preset = "metal-steps", t.seconds = 18.0;
+        t.song = true;
+        t.what = "Metal Steps preset (Sequence, Metal, AD, the song at 120 BPM in sixteenths, Swing 60 %, Chance 85 %): steps 1, 4 and 6 "
+                 "Perc only, 3 and 8 Both, 5 Voice, 2 and 7 Rest; Character 0.4 to 0.75 over bars 1-8; Clock Div 1/32 in bars 7-8; Seq "
+                 "Run off at 16 s and the tail";
+        sweep (t, ParamId::character, 0.4f, 0.75f, 0.0, 16.0);
+        t.events.push_back ({ at (12.0), [] (Engine& e) { e.set (ParamId::clockDiv, 7.0f); } });
+        t.events.push_back ({ at (16.0), [] (Engine& e) { e.set (ParamId::seqRun, 0.0f); } });
+    }
+    // 13. A sequence over a Drone latch (L3 with the sequencer): the first step latches, each step moves the pitch and
+    //     restarts the envelope, which opens F1; the level holds.
+    {
+        Take& t = takes[12];
+        t.file = "13 Sequence Over a Drone", t.preset = "init", t.seconds = 20.0;
+        t.song = true;
+        t.what = "Init + Reed, Sequence, Env Mode Drone, Env to F1 60 %, F1 Cutoff 0.35, Resonance 0.45, Spring Mix 0.35, the song at 120 "
+                 "BPM in eighths, the eight Init steps (C D E F G A B C): the first step latches the drone, each step retunes it and opens "
+                 "F1; Clock Div 1/16 from bar 5; Seq Run off at 16 s (the latch holds); the latch released at 18 s";
+        t.values = { { ParamId::model, 3.0f }, { ParamId::playMode, 2.0f }, { ParamId::envMode, 2.0f }, { ParamId::envToF1, 0.6f },
+                     { ParamId::f1Cutoff, 0.35f }, { ParamId::f1Resonance, 0.45f }, { ParamId::decayRelease, 0.35f },
+                     { ParamId::springMix, 0.35f }, { ParamId::clockDiv, 3.0f }, { ParamId::seqRun, 1.0f } };
+        t.events.push_back ({ at (8.0), [] (Engine& e) { e.set (ParamId::clockDiv, 5.0f); } });
+        t.events.push_back ({ at (16.0), [] (Engine& e) { e.set (ParamId::seqRun, 0.0f); } });
+        t.events.push_back ({ at (18.0), [] (Engine& e) { e.droneRelease(); } });
+    }
+
     for (auto& t : takes)
         play (t);
-    // The loudest level all seven reach with their peaks at -1 dBFS or under; -16 dB gated at most.
+    // The loudest level all of them reach with their peaks at -1 dBFS or under; -16 dB gated at most.
     double target = -16.0;
     for (const auto& t : takes)
     {

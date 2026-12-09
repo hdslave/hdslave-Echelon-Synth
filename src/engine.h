@@ -6,11 +6,13 @@
 // out at control ticks, every 16 frames counted from activation, and the pitches and cutoffs again at any event's
 // frame. Nothing changes at the edge of a block, so the output does not depend on how the host cuts its blocks.
 //
-// Phase 1 of ../Plans/echelon-synth-plan.md: the Organ, Reed, Metal and Noise models (the other four play Organ),
-// Mono and Chord, the Drone latch (D1) and the key-plate latches (D2). 0.2.0 begins Phase 2 with the four lineage
-// changes (../Plans/echelon-lineage-check.md): Spread as an interval on all but Organ and Strings (L1), filters that
-// self-oscillate and a Return that can run away, held by a limiter (L2), Drone holding the VCA while the envelope
-// runs on (L3), and a deeper, slower percussion fall (L4). The sequencer and the other models are still to come.
+// Phase 1 of ../Plans/echelon-synth-plan.md: the Organ, Reed, Metal and Noise models, Mono and Chord, the Drone latch
+// (D1) and the key-plate latches (D2). 0.2.0 began Phase 2 with the four lineage changes
+// (../Plans/echelon-lineage-check.md): Spread as an interval on all but Organ and Strings (L1), filters that
+// self-oscillate and a Return that can run away, held by a limiter (L2), Drone holding the VCA while the envelope runs
+// on (L3), and a deeper, slower percussion fall (L4). 0.3.0 adds the other four models (Strings, Drone, Chiptune,
+// Grain) and the eight-step sequencer (Play Mode Sequence), its clock following the host's place (Host sync) or its
+// own tempo (Free).
 #pragma once
 
 #include "dsp.h"
@@ -29,29 +31,29 @@ constexpr int monoStackSize = 16;
 constexpr float chokeSeconds = 0.0015f; // a choke or a sound-off fades the sound out over this long
 constexpr float slotAttackSeconds = 0.002f, stealSeconds = 0.003f;
 
-// The four models Phase 1 builds; the other four play Organ until Phase 2.
-enum class Built : uint8_t { organ, reed, metal, noise };
-inline Built builtModel (int model)
-{
-    switch ((Model) model)
-    {
-        case Model::reed: return Built::reed;
-        case Model::metal: return Built::metal;
-        case Model::noise: return Built::noise;
-        default: return Built::organ;
-    }
-}
 // Spread on Organ and Strings: the slots' pitch ratios at full Spread are harmonics 1-8. The six other models take
 // one interval between neighbours instead (L1, spreadIsInterval in params.h).
+// Measured (tests/unit.cpp's levels, a C3 chord of eight at Init): Strings and Drone sit with Phase 1's four (-11.9 to
+// -14.4 dBFS) untrimmed; Chiptune came 4.25 dB over their mean (-13.35) and Grain 5.65 dB under, and are trimmed to it.
+constexpr float stringsTrim = 1.0f, droneTrim = 1.0f, chiptuneTrim = 0.6131f, grainTrim = 1.9165f;
 inline constexpr float harmonicRatio[slotCount] = { 1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f, 8.0f };
 // Spread's first part on Organ and Strings, up to spreadBeatEnd of the knob, opens unison into a beating zone of
 // +-30 cents; the rest moves on into the harmonics.
 constexpr float spreadBeatEnd = 0.15f, spreadBeatCents = 30.0f;
-// Each model's level into the mixer at Osc Level 100 %. All 1 in Phase 1: the models' levels follow Character
-// differently (README, "Levels"), so no single trim levels them; how they should is for the owner to choose by ear.
-inline constexpr float modelTrim[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+// Each model's level into the mixer at Osc Level 100 %. Phase 1's four are left at 1: the models' levels follow
+// Character differently (README, "Levels"), so no single trim levels them; how they should is for the owner to choose
+// by ear. The four 0.3.0 adds are set by measurement to the four's mean level in a chord at Init (below).
+inline constexpr float modelTrim[8] = { 1.0f, stringsTrim, droneTrim, 1.0f, 1.0f, chiptuneTrim, grainTrim, 1.0f };
 constexpr float chordLevel = 0.62f; // a Chord slot's level, before 1 / sqrt (slots sounding)
 constexpr float reedPairRatio = 1.0040508f; // the Reed pair: 7 cents either side of the slot's pitch
+// Chiptune: each slot's pulse width swings round 50 % on a slow sine, the slots an eighth of its turn apart, by up to
+// chipPwmSpan at Character 100 % (PWM Depth).
+constexpr double chipPwmHz = 0.5;
+constexpr float chipPwmSpan = 0.42f;
+// Grain: each slot's sine comes in bursts, a smooth window ((4u (1 - u))^2, a Hann-like bump, at zero only where one
+// window meets the next) repeating at grainLowHz times grainRateStep to the slot's number, the slots starting
+// grainPhaseStep of a window apart.
+constexpr float grainLowHz = 6.0f, grainRateStep = 1.15f, grainPhaseStep = 0.37f;
 constexpr float metalModRatio = 1.41421356f;
 constexpr int noisePeriod = 127; // the Noise model's 7-bit shift register repeats every 127 steps: its pitch
 // The thump's pitch starts percFallDepth + 1 times over its final pitch (about 3.3 octaves) and falls back with a
@@ -81,6 +83,12 @@ constexpr float loopSeed = 1.0e-5f; // the push a loop set to run away gets when
 constexpr float resonanceSatStart = 0.8f, resonanceDampingDrop = 0.32f, resonanceSatTop = 7.0f;
 constexpr float resonanceBoundFloor = 0.02f; // the return's bound counts any lower damping as Phase 1's top (a Q of 50)
 constexpr float limiterKnee = 0.8f;
+// The sequencer's clock, as Anvil's: a clock less than clockSlack frames away is due now (CLAP gives the song's place in
+// steps of 2^-31 beats, so a clock on a block's first frame could otherwise come a frame late, by how the host's
+// rounding fell). A place moved by less than a 64th note (jumpBeats, in quarters: hdslaveOS's own jump tolerance) is
+// not a jump: the host works the place out from its ticks, up to 0.0021 of a quarter off a straight line, and a
+// plug-in two tracks play is run twice a block (host-facts, "Song position").
+constexpr double clockSlack = 1.0e-3, jumpBeats = 1.0 / 16.0, jumpSlack = 1.0e-9;
 constexpr uint32_t quietTicksToRest = 256; // 4096 quiet frames, and the spring is cleared and stops being worked
 constexpr float quietLevel = 1.0e-7f;
 
@@ -106,10 +114,15 @@ public:
         tapLeft = (int) (0.0213f * rate);
         tapRight = (int) (0.0297f * rate);
         tankModDepth = 0.00025f * rate;
+        for (int s = 0; s < slotCount; ++s) // Grain's window rates: the sample rate's alone
+            grainInc[s] = (float) ((double) grainLowHz * std::pow ((double) grainRateStep, (double) s) / rate);
         frameNow = 0;
         lfoAnchorCycles = 0.0, lfoAnchorFrame = 0, songBeats = 0.0, songFrame = 0, hostPlaying = false, walkCycle = -1;
+        hostClock = ownClock = ownStartDue = previewing = wasArmed = aligned = resetNext = false;
+        seqPosition = ownBase = 0.0, ownFrames = 0, clockedK = 0, lastBlock = 0, lastStep = -1, stepIndex = 0, clockedAt = -((int64_t) 1 << 40);
         dirty = true;
         reset();
+        sequencerSwitched();
         settle();
     }
 
@@ -125,11 +138,17 @@ public:
         knob[id] = v;
         switch (id)
         {
-            case ParamId::playMode: modeChanged (true, wasDrone); break;
+            case ParamId::playMode:
+                modeChanged (true, wasDrone);
+                sequencerSwitched();
+                break;
             case ParamId::envMode: modeChanged (false, wasDrone); break;
             case ParamId::model: modelChanged(); break;
             case ParamId::lfoRate:
             case ParamId::lfoSync: reanchorLfo (old, id); break;
+            case ParamId::seqRun:
+            case ParamId::seqSync: sequencerSwitched(); break;
+            case ParamId::clockDiv: regridWanted = true; break;
             default: break;
         }
         dirty = true;
@@ -161,6 +180,11 @@ public:
         if (drone == DroneState::latched)
             releaseDroneLatch();
         drone = droneMode() ? DroneState::armed : DroneState::off;
+        // The preview stops (the plan: a patch and its pattern come back with Drone and the preview stopped); a sequence
+        // its own clock plays (Free) starts again from step 1.
+        previewing = ownClock = ownStartDue = resetNext = wasArmed = false;
+        stepGateOn = false;
+        sequencerSwitched();
         updateGate();
         controlDue = true;
     }
@@ -176,6 +200,7 @@ public:
         percStage = Stage::idle;
         monoCount = 0;
         gate = false;
+        stepGateOn = false;
         drone = droneMode() ? DroneState::armed : DroneState::off;
         for (int s = 0; s < slotCount; ++s)
             slot[s] = Slot {}, restartSlot (s);
@@ -200,8 +225,10 @@ public:
         if (key < 0 || key > 127)
             return;
         const float v = velocity > 1.0f ? 1.0f : velocity < 0.0f ? 0.0f : velocity;
-        if (playMode() == 0)
-            monoOn (key, v);
+        if (sequenceMode())
+            audition (key, v);
+        else if (! chordMode())
+            monoOn (key, v, (float) key);
         else
             chordOn (Owner::midi, key, channel, noteId, -1, (float) key, v);
         controlDue = true;
@@ -209,7 +236,7 @@ public:
 
     void noteOff (int key, int channel = -1, int32_t noteId = -1)
     {
-        if (playMode() == 0)
+        if (! chordMode())
             monoOff (key);
         else
             for (auto& s : slot)
@@ -230,7 +257,7 @@ public:
             soundOff();
             return;
         }
-        if (playMode() == 0)
+        if (! chordMode())
         {
             const bool sounding = monoCount > 0 && monoKeys[monoCount - 1] == key;
             removeMono (key);
@@ -242,7 +269,7 @@ public:
             else if (sounding && drone != DroneState::latched)
             {
                 if (monoCount > 0)
-                    pitchTarget = lastNote = (float) monoKeys[monoCount - 1];
+                    pitchTarget = lastNote = pitchOfKey (monoKeys[monoCount - 1]);
                 else
                     chokeVoice();
             }
@@ -283,7 +310,7 @@ public:
     void releaseAllNotes() { allNotesOff(); }
 
     // The host's transport at the start of each block (the LFO's Host Sync follows its place).
-    void transport (bool playing, double beats, double bpm)
+    void transport (bool playing, double beats, double bpm, uint32_t frames = 128)
     {
         if (! std::isfinite (bpm) || bpm < 1.0)
             bpm = songBpm;
@@ -306,6 +333,7 @@ public:
         }
         if (! playing && knob[ParamId::lfoSync] >= 0.5f && bpm != lfoFreeBpm)
             lfoAnchorCycles = cyclesBefore, lfoAnchorFrame = frameNow, lfoFreeBpm = bpm;
+        sequencerTransport (playing, beats, bpm, frames);
     }
 
     // --- Panel actions: the press path (Phase 3); tests and the preview renders call them now ---------------------
@@ -328,6 +356,7 @@ public:
             const bool wasDrone = droneMode();
             knob[ParamId::playMode] = 1.0f;
             modeChanged (true, wasDrone);
+            sequencerSwitched(); // out of Sequence: the sequencer stops, its own clock with it
             playModeReport = true;
         }
         chordOn (Owner::plate, -1, -1, -1, plate, platePitch (plate), knob[ParamId::stepVelocity (plate)]);
@@ -370,19 +399,40 @@ public:
     {
         if (g == Gate::rest)
             return;
-        if ((g == Gate::voice || g == Gate::both) && drone == DroneState::armed)
-            latchDrone (-1, note, velocity); // in Drone a step's note latches as a played one does (no key to choke)
-        else if (g == Gate::voice || g == Gate::both)
+        const bool voice = g == Gate::voice || g == Gate::both, perc = g == Gate::perc || g == Gate::both;
+        if (voice && drone == DroneState::armed)
+            latchDrone (-1, note, velocity, false); // in Drone a step's note latches as a played one does (no key to choke)
+        else if (voice)
         {
             pitchTarget = lastNote = note, haveNote = true;
             if (drone == DroneState::latched)
                 droneKey = -1; // the latch moves to the step's pitch, as for a new note
             triggerEnv (velocity);
         }
-        if (g == Gate::perc || g == Gate::both)
+        if (perc)
             triggerPerc (velocity, note);
         controlDue = true;
     }
+    // The page's local Play and Stop, Host sync only, while the host stands still: the sequence plays on Echelon's own
+    // clock at the host's tempo, from step 1, whether Seq Run is on or not. When the host plays, it takes the clock over
+    // at its place with one hit on that frame (the plan, "Gate duration and transport"), and the sequence plays on with
+    // the song until the host stops or the page's Stop. In Free sync Seq Run is the switch.
+    void previewPlay()
+    {
+        if (! sequenceMode() || knob[ParamId::seqSync] >= 0.5f || hostClock || previewing)
+            return;
+        previewing = true;
+        sequencerSwitched();
+    }
+    void previewStop()
+    {
+        if (! previewing)
+            return;
+        previewing = false;
+        sequencerSwitched();
+    }
+    // Reset: the next step to play is step 1 (the plan, "Gate duration and transport").
+    void sequenceReset() { resetNext = true; }
     bool takePlayModeReport()
     {
         const bool r = playModeReport;
@@ -391,7 +441,30 @@ public:
     }
 
     // --- What a page and the tests read -------------------------------------------------------------------------
-    int playMode() const { return knob[ParamId::playMode] >= 0.5f ? 1 : 0; }
+    int playMode() const
+    {
+        const int m = (int) (knob[ParamId::playMode] + 0.5f);
+        return m < 0 ? 0 : m > 2 ? 2 : m;
+    }
+    bool chordMode() const { return playMode() == (int) PlayMode::chord; }
+    bool sequenceMode() const { return playMode() == (int) PlayMode::sequence; }
+    // The sequencer: the step it last played (or holds), whether its clock moves and plays, whether the own clock runs.
+    int currentStep() const { return stepIndex; }
+    bool sequencePlaying() const { return sequenceArmed() && (hostClock || ownClock); }
+    bool previewPlaying() const { return previewing && ! hostClock; }
+    // The frame of the sequencer's last clock (counted from activation), and whether a step sounded on it (Chance let it,
+    // and it was not a Rest): what a page flashes. Whether a voiced step's gate is still open.
+    int64_t lastClockFrame() const { return clockedAt; }
+    // The sequencer clock's place in quarter notes (the song's, or its own count from step 1): what a playhead reads.
+    double sequencePosition() const { return seqPosition; }
+    uint32_t clocks() const { return clockCount; }
+    bool lastClockSounded() const { return clockedLoud; }
+    bool stepGateOpen() const { return stepGateOn; }
+    // The LFO's value as the routes read it (after LFO Slew), from the last control tick.
+    float lfoValue() const { return lfoSlewed; }
+    // The own clock runs with the host standing still: the host's idle gate would let it sleep between hits, so the
+    // plug-in asks for each next block (host-facts, "Sleep").
+    bool needsProcess() const { return ownClock || ownStartDue; }
     EnvMode envMode() const { return (EnvMode) (int) knob[ParamId::envMode]; }
     bool droneLatched() const { return drone == DroneState::latched; }
     bool droneArmed() const { return drone == DroneState::armed; }
@@ -425,13 +498,20 @@ public:
     {
         while (frames > 0)
         {
+            // The sequencer first, as a note at this frame would come: what is due now plays, and the segment stops
+            // at its next clock or gate.
+            const uint32_t limit = sequencerRuns() ? sequencerDue (frames) : frames;
             const uint32_t intoTick = (uint32_t) (frameNow % tickFrames);
             if (intoTick == 0)
                 advanceControl();
             if (controlDue)
                 applyControl();
-            const uint32_t n = std::min<uint32_t> (frames, tickFrames - intoTick);
+            const uint32_t n = std::min<uint32_t> (limit, tickFrames - intoTick);
             renderSegment (left, right, n, intoTick);
+            if (ownClock)
+                ownFrames += n, seqPosition = ownBase + (double) ownFrames * perFrame;
+            else if (hostClock)
+                seqPosition += (double) n * perFrame; // told again at each block's start
             left += n;
             if (right != nullptr)
                 right += n;
@@ -507,8 +587,11 @@ private:
     dsp::Noise percNoise;
 
     // The oscillators.
-    Built built = Built::organ;
+    Model built = Model::organ;
     float phase[slotCount] {}, phaseB[slotCount] {}, inc[slotCount] {}, incB[slotCount] {};
+    float invInc[slotCount] {};                       // Strings, Chiptune: 1 / inc, for the band-limited steps
+    float pwmWidth[slotCount] {}, pwmDc[slotCount] {}; // Chiptune: each pulse's width and the mean it would have
+    float grainPhase[slotCount] {}, grainInc[slotCount] {};
     float foldPrevU[slotCount] {}, foldPrevF[slotCount] {}, foldPrevX[slotCount] {};
     float foldGain = 1.0f, fmIndex = 0.0f, modPhase = 0.0f, modInc = 0.0f;
     uint32_t lfsr[slotCount] {};
@@ -549,6 +632,20 @@ private:
     bool tickBusy = false;
     float tickPeak = 0.0f;
 
+    // The sequencer: its clock's place in quarter notes and how far a frame moves it, the host's or its own.
+    double seqPosition = 0.0, perFrame = 0.0, reached = -1.0e300;
+    double ownBase = 0.0;   // the own count: its place where its tempo last changed,
+    int64_t ownFrames = 0;  // and the frames since
+    int64_t clockedK = 0;   // the number of the clock that last moved the steps
+    bool hostClock = false;   // following the host's place (Host sync, the host playing)
+    bool ownClock = false;    // its own count: Free sync, or a preview
+    bool ownStartDue = false; // the own count starts at the next frame rendered
+    bool previewing = false, wasArmed = false, aligned = false, regridWanted = false, resetNext = false;
+    bool clockedLoud = false, stepGateOn = false;
+    int64_t lastStep = -1, travel = 0, clockedAt = -((int64_t) 1 << 40), stepGateOff = 0;
+    int stepIndex = 0;
+    uint32_t lastBlock = 0, clockCount = 0;
+
     // The LFO.
     double lfoAnchorCycles = 0.0;
     int64_t lfoAnchorFrame = 0;
@@ -562,7 +659,7 @@ private:
     float walkValue = 0.0f;
 
     // --- Knob helpers ---------------------------------------------------------------------------------------------
-    bool droneMode() const { return envMode() == EnvMode::drone && playMode() == 0; }
+    bool droneMode() const { return envMode() == EnvMode::drone && ! chordMode(); }
     float platePitch (int plate) const { return (float) initRootNote + knob[ParamId::stepPitch (plate)]; }
     float perSample (double secondsToFall60dB) const // a per-sample multiplier that falls 60 dB in this time
     {
@@ -703,7 +800,8 @@ private:
 
     void modelChanged()
     {
-        const Built next = builtModel ((int) knob[ParamId::model]);
+        const int m = (int) knob[ParamId::model];
+        const Model next = (Model) (m < 0 ? 0 : m > 7 ? 7 : m);
         if (next == built)
             return;
         built = next;
@@ -741,8 +839,8 @@ private:
     void updateGate()
     {
         bool held = false;
-        if (playMode() == 0)
-            held = monoCount > 0 || drone == DroneState::latched;
+        if (! chordMode())
+            held = monoCount > 0 || drone == DroneState::latched || stepGateOn;
         else
             for (const auto& s : slot)
                 held |= s.owner != Owner::none && s.held;
@@ -777,7 +875,9 @@ private:
         monoCount = w;
     }
 
-    void monoOn (int key, float velocity)
+    // A key on the Mono stack, sounding at `pitch` (its own in Mono; in Sequence the step its pad auditions) as `g`
+    // says: Both in Mono (the voice, and the percussion at Perc Level), the step's Gate Type in Sequence.
+    void monoOn (int key, float velocity, float pitch, Gate g = Gate::both)
     {
         // A key pressed again while held (a retrigger moves its note-off: on, on, off) moves to the top and starts a new
         // envelope; it is never held twice.
@@ -785,25 +885,34 @@ private:
         if (monoCount == monoStackSize)
             removeMono (monoKeys[0]);
         monoKeys[monoCount++] = key;
-        lastNote = (float) key, haveNote = true;
+        lastNote = pitch, haveNote = true;
+        const bool voice = g != Gate::perc, perc = g != Gate::voice;
         if (drone == DroneState::latched)
         {
             // A new note moves the drone to its pitch; the latch holds the level (D1), and the envelope starts again to
             // move F1 and the Character and Spread routes (L3).
             droneKey = key;
-            pitchTarget = (float) key;
-            triggerEnv (velocity);
-            triggerPerc (velocity, (float) key);
+            if (voice)
+            {
+                pitchTarget = pitch;
+                triggerEnv (velocity);
+            }
+            if (perc)
+                triggerPerc (velocity, pitch);
             return;
         }
-        if (drone == DroneState::armed)
+        if (drone == DroneState::armed && voice)
         {
-            latchDrone (key, (float) key, velocity);
+            latchDrone (key, pitch, velocity, perc);
             return;
         }
-        pitchTarget = (float) key;
-        triggerEnv (velocity);
-        triggerPerc (velocity, (float) key);
+        if (voice)
+        {
+            pitchTarget = pitch;
+            triggerEnv (velocity);
+        }
+        if (perc)
+            triggerPerc (velocity, pitch);
         gate = true;
     }
 
@@ -812,7 +921,26 @@ private:
         const bool top = monoCount > 0 && monoKeys[monoCount - 1] == key;
         removeMono (key);
         if (top && monoCount > 0 && drone != DroneState::latched)
-            pitchTarget = lastNote = (float) monoKeys[monoCount - 1]; // back to the key still held, no new attack
+            pitchTarget = lastNote = pitchOfKey (monoKeys[monoCount - 1]); // back to the key still held, no new attack
+    }
+
+    // A held key's pitch: its own, or in Sequence the step its pad auditions (quantized, an octave a bank).
+    float pitchOfKey (int key) const { return sequenceMode() ? auditionPitch (key) : (float) key; }
+    float auditionPitch (int key) const
+    {
+        const PadKey pad = padOf (key);
+        return (float) initRootNote + quantizedSemitones (knob[ParamId::stepPitch (pad.step)], (int) knob[ParamId::quantize])
+               + 12.0f * (float) pad.bank;
+    }
+    // In Sequence a note auditions its pad's step: the step's pitch, Gate Type (a Rest previews its voice) and velocity,
+    // times the note's. The playhead and the pattern stay as they are (the plan, "Audition").
+    void audition (int key, float velocity)
+    {
+        const int step = padOf (key).step;
+        Gate g = gateOf (step);
+        if (g == Gate::rest)
+            g = Gate::voice;
+        monoOn (key, velocity * knob[ParamId::stepVelocity (step)], auditionPitch (key), g);
     }
 
     void armDrone()
@@ -820,12 +948,12 @@ private:
         drone = DroneState::armed;
         // Choosing Drone with a key held latches at once, at that key's pitch (D1).
         if (monoCount > 0)
-            latchDrone (monoKeys[monoCount - 1], (float) monoKeys[monoCount - 1], envPeak > 0.2f ? (envPeak - 0.2f) / 0.8f : 1.0f);
+            latchDrone (monoKeys[monoCount - 1], pitchOfKey (monoKeys[monoCount - 1]), envPeak > 0.2f ? (envPeak - 0.2f) / 0.8f : 1.0f);
     }
 
     // The latch: the hold opens the VCA to this note's level along the attack (from where it is, never lower than an
-    // attack in progress), and the envelope starts as for any note.
-    void latchDrone (int key, float pitch, float velocity)
+    // attack in progress), and the envelope starts as for any note (with the percussion, unless a Voice step latches).
+    void latchDrone (int key, float pitch, float velocity, bool perc = true)
     {
         drone = DroneState::latched;
         droneKey = key;
@@ -834,7 +962,8 @@ private:
         holdPeak = holdStage == Stage::attack ? std::max (holdPeak, peak) : peak;
         holdStage = Stage::attack;
         triggerEnv (velocity);
-        triggerPerc (velocity, (float) key);
+        if (perc)
+            triggerPerc (velocity, pitch);
         gate = true;
         controlDue = true;
     }
@@ -873,6 +1002,8 @@ private:
         foldPrevU[s] = foldPrevF[s] = foldPrevX[s] = 0.0f;
         lfsr[s] = 1u + (uint32_t) s * 15u;
         noiseSteps[s] = 0.0f;
+        const float g = (float) s * grainPhaseStep;
+        grainPhase[s] = g - (float) (int) g;
     }
 
     void chordOn (Owner owner, int key, int channel, int32_t noteId, int plate, float note, float velocity)
@@ -967,6 +1098,7 @@ private:
     void soundOff()
     {
         monoCount = 0;
+        stepGateOn = false; // the sequencer's clock goes on; its next step plays as usual
         if (drone == DroneState::latched)
             releaseDroneLatch();
         drone = droneMode() ? DroneState::armed : DroneState::off;
@@ -986,6 +1118,299 @@ private:
     {
         return envStage == Stage::idle && holdStage == Stage::idle && percStage == Stage::idle && slotsSounding() == 0 && ! pingDue
                && ! wetFading;
+    }
+
+    // --- The sequencer ---------------------------------------------------------------------------------------------
+    // Play Mode Sequence with Seq Run on (or a preview): the eight steps play the Mono stack. Its clock is the host's
+    // place (Host sync, while the host plays) or its own count from step 1 (Free sync at Seq Rate; a preview at the
+    // host's tempo). Chance and Random are drawn from the clock's number, so the same place in a song plays the same.
+    bool sequenceArmed() const { return sequenceMode() && (knob[ParamId::seqRun] >= 0.5f || previewing); }
+    bool sequencerRuns() const { return stepGateOn || ownStartDue || (sequenceArmed() && (hostClock || ownClock)); }
+    Gate gateOf (int step) const
+    {
+        const int g = (int) knob[ParamId::stepGate (step)];
+        return (Gate) (g < 0 ? 0 : g > 3 ? 3 : g);
+    }
+    double stepBeats() const
+    {
+        const int d = (int) knob[ParamId::clockDiv];
+        return clockDivBeats[d < 0 ? 0 : d > 9 ? 9 : d];
+    }
+    int length() const
+    {
+        const int n = (int) knob[ParamId::length];
+        return n < 1 ? 1 : n > slotCount ? slotCount : n;
+    }
+    int direction() const { return (int) knob[ParamId::direction]; }
+    int nextStep (int s) const { return s + 1 >= length() ? 0 : s + 1; }
+
+    // Seq Run, Seq Sync or Play Mode moved, a preview started or stopped, a load: which clock plays the sequence. Its own
+    // clock starts from step 1 at the next frame; armed on the host's, it goes on from the next clock, lined up with the
+    // song's place.
+    void sequencerSwitched()
+    {
+        const bool free = knob[ParamId::seqSync] >= 0.5f;
+        if (free)
+            previewing = false, hostClock = false; // the host's place plays no part
+        if (! sequenceMode())
+            previewing = false; // a preview is of the sequence: leaving Sequence ends it
+        if (! free && ! hostClock && hostPlaying)
+        {
+            // Host sync chosen while the host plays, between two of its transport calls: its clock takes over on this
+            // frame, at the song's place now, and the steps count on its grid from the next clock (as a sequence armed
+            // on a moving clock does), so the frame the change lands on decides, not where the host's blocks fall.
+            hostClock = true;
+            perFrame = songBpm / 60.0 / rate;
+            seqPosition = songBeats + (double) (frameNow - songFrame) * perFrame;
+            reached = -1.0e300, aligned = false, regridWanted = true;
+        }
+        const bool armed = sequenceArmed();
+        const bool own = armed && (free || (previewing && ! hostClock)); // a preview the host took over stays the host's
+        if (own && ! ownClock)
+            ownStartDue = true;
+        if (! own)
+            ownClock = ownStartDue = false;
+        if (armed && ! wasArmed)
+            aligned = false, regridWanted = true;
+        if (! armed)
+            releaseStepGate();
+        wasArmed = armed;
+    }
+
+    void releaseStepGate()
+    {
+        if (! stepGateOn)
+            return;
+        stepGateOn = false;
+        updateGate();
+        controlDue = true;
+    }
+
+    // The host's transport at a block's start (Host sync), as Anvil follows it: a Play lines the sequence up with the
+    // song's place, a jump (a locate, a loop told a block late) lines it up again, and less than that is drift, followed
+    // as it is.
+    void sequencerTransport (bool playing, double beats, double bpm, uint32_t frames)
+    {
+        const double window = (double) std::max<uint32_t> (frames, lastBlock); // how late a wrap inside a block can be seen
+        lastBlock = frames;
+        if (knob[ParamId::seqSync] >= 0.5f)
+            return;
+        if (! playing)
+        {
+            if (hostClock)
+            {
+                // A Stop releases the sequencer's gates (a Drone stays latched) and ends a preview the host took over.
+                hostClock = false;
+                previewing = false;
+                wasArmed = sequenceArmed();
+                releaseStepGate();
+            }
+            return;
+        }
+        if (ownClock || ownStartDue)
+            // The host plays during a preview: it takes the clock over at its place (one hit on that frame, as for a
+            // Play), and the sequence plays on with the song until the host or the page stops it.
+            ownClock = ownStartDue = false;
+        perFrame = bpm / 60.0 / rate;
+        const double moved = std::fabs (beats - seqPosition);
+        if (! hostClock)
+            // A Play's "just past a step" is one hdslaveOS block (128 frames), whatever this host's blocks are, so the
+            // same Play heard in 1-, 37- or 4096-frame blocks plays the same steps.
+            relocate (beats, 128.0, false);
+        else if (moved > 0.5 * perFrame && moved >= window * perFrame
+                 && (moved > jumpBeats + jumpSlack || (beats > seqPosition && clockAtOrBefore (beats) > lastStep + 1)))
+            relocate (beats, window, true);
+        else if (beats < seqPosition)
+            reached = std::max (reached, seqPosition); // held: where the steps got to, for a Clock Div change meanwhile
+        hostClock = true;
+        seqPosition = beats;
+    }
+
+    // At the top of each segment while the sequencer runs: its own clock starts, a clock due now plays, a gate due now
+    // closes. Returns how many frames to the next of them (at least 1, at most `frames`).
+    uint32_t sequencerDue (uint32_t frames)
+    {
+        uint32_t run = frames;
+        if (ownStartDue)
+        {
+            ownStartDue = false, ownClock = true;
+            seqPosition = ownBase = 0.0, ownFrames = 0, lastStep = -1, aligned = false, reached = -1.0e300, regridWanted = false;
+        }
+        if (ownClock)
+        {
+            // The own clock's place counts whole frames from where its tempo last changed, so it is the same at any
+            // block size however long it runs (a sum of each segment's share would drift apart with the block size).
+            const double pf = (previewing ? songBpm : (double) knob[ParamId::seqRate]) / 60.0 / rate;
+            if (pf != perFrame)
+                ownBase = seqPosition, ownFrames = 0, perFrame = pf;
+        }
+        if (sequenceArmed() && (hostClock || ownClock) && perFrame > 0.0)
+        {
+            if (regridWanted)
+                regrid();
+            if ((clockBeat (lastStep + 1) - seqPosition) / perFrame <= clockSlack)
+            {
+                // Due now; never a burst: if the place has gone on past several (a tempo change, a place that crept on
+                // without a jump), the latest plays.
+                lastStep = std::max (lastStep + 1, clockAtOrBefore (seqPosition + clockSlack * perFrame));
+                clock (lastStep);
+            }
+            const double until = std::ceil ((clockBeat (lastStep + 1) - seqPosition) / perFrame - clockSlack);
+            if (until < (double) run)
+                run = until < 1.0 ? 1u : (uint32_t) until;
+        }
+        if (stepGateOn)
+        {
+            if (frameNow >= stepGateOff)
+                releaseStepGate();
+            else if (stepGateOff - frameNow < (int64_t) run)
+                run = (uint32_t) (stepGateOff - frameNow);
+        }
+        return run;
+    }
+
+    // A number in [0, 1) from a clock's number: the same for the same place in the song (Chance, Random).
+    static float unit (int64_t n, uint32_t salt)
+    {
+        uint64_t x = (uint64_t) n * 0x9e3779b97f4a7c15ull + salt;
+        x ^= x >> 30, x *= 0xbf58476d1ce4e5b9ull, x ^= x >> 27, x *= 0x94d049bb133111ebull, x ^= x >> 31;
+        return (float) (x >> 40) * (1.0f / 16777216.0f);
+    }
+    // The step for the `n`th clock counted from where the sequence lined up (n = 0: step 1), going other than forward:
+    // Reverse is 1, L, L-1 ... 2; Ping-Pong 1 ... L ... 2, its ends once; Random any of the L, drawn from clock k.
+    int stepFor (int64_t n, int64_t k) const
+    {
+        const int64_t len = length();
+        switch (direction())
+        {
+            case 1: return (int) ((len - ((n % len) + len) % len) % len);
+            case 2:
+            {
+                if (len == 1)
+                    return 0;
+                const int64_t period = 2 * len - 2, at = ((n % period) + period) % period;
+                return (int) (at < len ? at : period - at);
+            }
+            case 3: return (int) (unit (k, 0x2545f491u) * (float) len) % (int) len;
+            default: return (int) (((n % len) + len) % len);
+        }
+    }
+    int following (int s, int64_t k)
+    {
+        ++travel;
+        return direction() == 0 ? nextStep (s) : stepFor (travel, k);
+    }
+    // Swing: the second clock of each pair comes later, at Swing's share of the pair (50 %: straight, 66 %: a triplet
+    // shuffle, 75 %: a dotted one).
+    double clockBeat (int64_t k) const
+    {
+        const double grid = stepBeats(), swing = knob[ParamId::swing];
+        if (swing == 0.5 || (k & 1) == 0)
+            return (double) k * grid;
+        return (double) (k - 1) * grid + 2.0 * grid * swing;
+    }
+    // The last clock at or before `beats`.
+    int64_t clockAtOrBefore (double beats) const
+    {
+        const double grid = stepBeats();
+        const int64_t b = (int64_t) std::floor (beats / grid + 1.0e-9);
+        if ((b & 1) == 0 || knob[ParamId::swing] == 0.5f)
+            return b;
+        return beats / grid + 1.0e-9 < clockBeat (b) / grid ? b - 1 : b; // between the grid line and the late clock
+    }
+    // A step starts on this frame (clock k): the sequence moves on and plays it, unless Chance holds it back. Not armed,
+    // it holds its step and lines up with the song's place when armed again.
+    void clock (int64_t k)
+    {
+        clockedAt = frameNow, clockedLoud = false;
+        ++clockCount;
+        if (! sequenceArmed())
+        {
+            aligned = false;
+            return;
+        }
+        if (resetNext)
+            resetNext = false, aligned = true, travel = 0, stepIndex = 0, clockedK = k;
+        else
+            advanceTo (k);
+        const float chance = knob[ParamId::chance];
+        if (chance >= 1.0f || unit (k, 0x5bd1e995u) < chance)
+            clockedLoud = fireStep (stepIndex, k);
+    }
+    // A Play or a jump lines the sequence up with the song: its top is step 1.
+    void relocate (double beats, double window, bool jumped)
+    {
+        const int64_t b = clockAtOrBefore (beats);
+        const double late = (beats - clockBeat (b)) / perFrame; // frames since the host's step b began
+        seqPosition = beats;
+        reached = -1.0e300;
+        resetNext = false; // the later of the two: a Play or a jump lines up with the song's place
+        regridWanted = false;
+        aligned = false;
+        // A jump whose step b began on the very frame a step played here: a loop gone round inside a block (the host
+        // tells only at the next one, so the steps ran on past the loop's end; its end is its start). The sequence
+        // lines up with b and goes on from it, and b is not played again, unless the step played then was silent.
+        if (jumped && std::fabs ((double) (frameNow - clockedAt) - late) <= 2.0)
+        {
+            lastStep = b;
+            if (! sequenceArmed())
+                return;
+            if (clockedLoud)
+                advanceTo (b); // the hit sounding goes on as it is
+            else
+                clock (b);
+            return;
+        }
+        // Just past a step's start (less than a block: a Play landing a hair late, a wrap seen early enough): that step
+        // plays at once; further in, the next step is the first.
+        lastStep = b - (late < window ? 1 : 0);
+    }
+    // Clock Div changed, or the sequence armed on a moving clock: count steps on the grid from here, without a burst.
+    // A step due on this frame still plays.
+    void regrid()
+    {
+        lastStep = clockAtOrBefore (std::max (seqPosition, reached) - perFrame * (1.0 - clockSlack));
+        clockedK = lastStep; // the clocks count on the new grid: its next moves the steps by one
+        regridWanted = false;
+    }
+    void advanceTo (int64_t k)
+    {
+        const int64_t n = length();
+        if (! aligned)
+        {
+            travel = k;
+            stepIndex = direction() == 0 ? (int) (((k % n) + n) % n) : stepFor (k, k);
+            aligned = true;
+        }
+        else
+        {
+            // Every clock since the last counts, though only the latest plays (never a burst): the steps stay on the bar.
+            const int64_t passed = std::max<int64_t> (1, k - clockedK);
+            travel += passed - 1;
+            if (direction() == 0)
+                for (int64_t i = 1 + (passed - 1) % n; i > 1; --i)
+                    stepIndex = nextStep (stepIndex);
+            stepIndex = following (stepIndex, k);
+        }
+        clockedK = k;
+    }
+    // A step plays: its pitch (Quantize applied), its Gate Type and velocity. A voiced step's gate holds for half of the
+    // swung interval to the next step (AR; AD and Drone run on by themselves). Returns whether it sounded.
+    bool fireStep (int s, int64_t k)
+    {
+        const Gate g = gateOf (s);
+        if (g == Gate::rest)
+            return false; // the playhead moves on; what rings decays
+        const float note = (float) initRootNote + quantizedSemitones (knob[ParamId::stepPitch (s)], (int) knob[ParamId::quantize]);
+        if (g != Gate::perc)
+        {
+            const double half = 0.5 * (clockBeat (k + 1) - clockBeat (k)) / perFrame;
+            stepGateOn = true;
+            stepGateOff = frameNow + std::max<int64_t> (1, (int64_t) (half + 0.5));
+        }
+        trigger (g, knob[ParamId::stepVelocity (s)], note);
+        updateGate();
+        return true;
     }
 
     // --- The LFO -----------------------------------------------------------------------------------------------------
@@ -1129,7 +1554,7 @@ private:
 
     float combDelayTarget() const
     {
-        // Short Delay (Noise): 0.25 ms to 12 ms, exponential over Character.
+        // Short Delay (Noise, Grain): 0.25 ms to 12 ms, exponential over Character.
         return 0.00025f * rate * dsp::exp2 (character() * 5.5849625f);
     }
     float character() const
@@ -1147,12 +1572,24 @@ private:
         const float env = envLevel, lfo = lfoSlewed;
         const float pitchMod = knob[ParamId::tune] + bend + knob[ParamId::lfoToPitch] * lfoToPitchSemitones * lfo;
         const int m = (int) built;
-        // Fold (Organ, Reed), FM depth (Metal) or short delay (Noise).
+        // Fold (Organ, Strings, Drone, Reed), FM depth (Metal), PWM depth (Chiptune) or short delay (Grain, Noise).
         const float c = character();
         foldGain = 1.0f + 6.0f * c;
         fmIndex = 1.2f * c;
         combMix = std::min (1.0f, c * 5.0f);
-        if (playMode() == 0)
+        if (built == Model::chiptune)
+        {
+            // The widths' slow sine, counted from activation, the same at a frame whatever the blocks.
+            const double turns = (double) frameNow * chipPwmHz / (double) rate;
+            const float at = (float) (turns - std::floor (turns));
+            const float depth = chipPwmSpan * c;
+            for (int s = 0; s < slotCount; ++s)
+            {
+                const float w = 0.5f + depth * dsp::sinTurns (dsp::wrapTurns (at + 0.125f * (float) s));
+                pwmWidth[s] = w, pwmDc[s] = 2.0f * w - 1.0f;
+            }
+        }
+        if (! chordMode())
         {
             float spread = knob[ParamId::spread] + knob[ParamId::lfoToSpread] * lfo + knob[ParamId::envToSpread] * env;
             spread = spread < 0.0f ? 0.0f : spread > 1.0f ? 1.0f : spread;
@@ -1212,10 +1649,12 @@ private:
     void setSlotHz (int s, float hz)
     {
         const float i = std::min (hz / rate, 0.45f);
-        if (built == Built::reed)
+        if (built == Model::reed)
             inc[s] = i * (1.0f / reedPairRatio), incB[s] = std::min (i * reedPairRatio, 0.45f);
         else
             inc[s] = i, incB[s] = i;
+        if (built == Model::strings || built == Model::chiptune)
+            invInc[s] = 1.0f / i;
         noiseStepInc[s] = std::min ((float) noisePeriod * hz / rate, 32.0f);
     }
 
@@ -1271,12 +1710,12 @@ private:
     // The oscillator mix of one segment (at most a tick) into `out`, before Osc Level.
     void renderOscillators (float* out, uint32_t n)
     {
-        const bool chord = playMode() == 1;
+        const bool chord = chordMode();
         float gains[slotCount][tickFrames];
         if (chord)
             slotGains (gains, n);
         float mod[tickFrames];
-        if (built == Built::metal)
+        if (built == Model::metal)
         {
             float p = modPhase;
             for (uint32_t i = 0; i < n; ++i)
@@ -1290,83 +1729,149 @@ private:
         }
         for (uint32_t i = 0; i < n; ++i)
             out[i] = 0.0f;
-        const float g = foldGain;
+        // One loop a model (the model chosen once a slot, not each sample).
         for (int s = 0; s < slotCount; ++s)
         {
             if (chord && slot[s].owner == Owner::none)
                 continue;
-            float p = phase[s], pb = phaseB[s];
-            const float in = inc[s], inb = incB[s];
-            float x = 0.0f;
-            for (uint32_t i = 0; i < n; ++i)
+            const float* gs = chord ? gains[s] : nullptr;
+            switch (built)
             {
-                switch (built)
-                {
-                    case Built::organ:
-                    case Built::reed:
-                    {
-                        float raw;
-                        if (built == Built::organ)
-                            raw = dsp::sinTurns (p);
-                        else
-                        {
-                            // Reed: a pair of triangles 14 cents apart.
-                            const float ta = p < 0.5f ? 4.0f * p - 1.0f : 3.0f - 4.0f * p;
-                            const float tb = pb < 0.5f ? 4.0f * pb - 1.0f : 3.0f - 4.0f * pb;
-                            raw = 0.5f * (ta + tb);
-                            pb += inb;
-                            if (pb >= 1.0f)
-                                pb -= 1.0f;
-                        }
-                        // The folder, with first-order antiderivative anti-aliasing. At no fold it is the identity, and
-                        // its anti-aliased form there is the mean of this sample and the last, so both paths agree.
-                        const float u = g * raw;
-                        const dsp::Fold f = dsp::fold (u);
-                        const float du = u - foldPrevU[s];
-                        if (g <= 1.0f)
-                            x = 0.5f * (raw + foldPrevX[s]);
-                        else if (du > 1.0e-3f || du < -1.0e-3f)
-                            x = (f.integral - foldPrevF[s]) / du;
-                        else
-                            x = dsp::fold (0.5f * (u + foldPrevU[s])).tri;
-                        foldPrevU[s] = u, foldPrevF[s] = f.integral, foldPrevX[s] = raw;
-                        break;
-                    }
-                    case Built::metal:
-                    {
-                        float q = p + mod[i];
-                        q = q < 0.0f ? q + 2.0f : q;
-                        x = dsp::sinTurns (q - (float) (int) q);
-                        break;
-                    }
-                    case Built::noise:
-                    {
-                        float steps = noiseSteps[s] + noiseStepInc[s];
-                        int k = (int) steps;
-                        steps -= (float) k;
-                        uint32_t r = lfsr[s];
-                        while (k-- > 0)
-                            r = (r >> 1) | (((r ^ (r >> 1)) & 1u) << 6);
-                        lfsr[s] = r, noiseSteps[s] = steps;
-                        x = (r & 1u) ? 1.0f : -1.0f;
-                        break;
-                    }
-                }
-                p += in;
-                if (p >= 1.0f)
-                    p -= 1.0f;
-                out[i] += chord ? x * gains[s][i] : x;
+                case Model::organ: slotLoop<Model::organ> (s, out, n, mod, gs); break;
+                case Model::strings: slotLoop<Model::strings> (s, out, n, mod, gs); break;
+                case Model::drone: slotLoop<Model::drone> (s, out, n, mod, gs); break;
+                case Model::reed: slotLoop<Model::reed> (s, out, n, mod, gs); break;
+                case Model::metal: slotLoop<Model::metal> (s, out, n, mod, gs); break;
+                case Model::chiptune: slotLoop<Model::chiptune> (s, out, n, mod, gs); break;
+                case Model::grain: slotLoop<Model::grain> (s, out, n, mod, gs); break;
+                case Model::noise: slotLoop<Model::noise> (s, out, n, mod, gs); break;
             }
-            phase[s] = p, phaseB[s] = pb;
         }
-        if (built == Built::noise)
+        if (built == Model::noise || built == Model::grain)
             shortDelay (out, n);
         const float norm = oscNorm;
         for (uint32_t i = 0; i < n; ++i)
             out[i] *= norm;
     }
 
-    // The Noise model's Character: a comb of 0.25-12 ms with feedback, faded in over the first fifth of the knob.
+    // One slot's oscillator over a segment, for model M, added into out (times its Chord gains when gs is given).
+    template <Model M>
+    void slotLoop (int s, float* out, uint32_t n, const float* mod, const float* gs)
+    {
+        const float g = foldGain;
+        float p = phase[s], pb = phaseB[s], gp = grainPhase[s];
+        const float in = inc[s], inb = incB[s], idt = invInc[s], gi = grainInc[s], w = pwmWidth[s], dc = pwmDc[s];
+        (void) mod, (void) inb, (void) idt, (void) gi, (void) w, (void) dc, (void) g;
+        for (uint32_t i = 0; i < n; ++i)
+        {
+            float x;
+            if constexpr (M == Model::organ || M == Model::reed)
+            {
+                float raw;
+                if constexpr (M == Model::organ)
+                    raw = dsp::sinTurns (p);
+                else
+                {
+                    // Reed: a pair of triangles 14 cents apart.
+                    const float ta = p < 0.5f ? 4.0f * p - 1.0f : 3.0f - 4.0f * p;
+                    const float tb = pb < 0.5f ? 4.0f * pb - 1.0f : 3.0f - 4.0f * pb;
+                    raw = 0.5f * (ta + tb);
+                    pb += inb;
+                    if (pb >= 1.0f)
+                        pb -= 1.0f;
+                }
+                // The folder, with first-order antiderivative anti-aliasing. At no fold it is the identity, and its
+                // anti-aliased form there is the mean of this sample and the last, so both paths agree.
+                const float u = g * raw;
+                const dsp::Fold f = dsp::fold (u);
+                const float du = u - foldPrevU[s];
+                if (g <= 1.0f)
+                    x = 0.5f * (raw + foldPrevX[s]);
+                else if (du > 1.0e-3f || du < -1.0e-3f)
+                    x = (f.integral - foldPrevF[s]) / du;
+                else
+                    x = dsp::fold (0.5f * (u + foldPrevU[s])).tri;
+                foldPrevU[s] = u, foldPrevF[s] = f.integral, foldPrevX[s] = raw;
+            }
+            else if constexpr (M == Model::strings) // a band-limited saw (PolyBLEP), then the folder
+                x = folded (s, 2.0f * p - 1.0f - polyBlep (p, in, idt), g);
+            else if constexpr (M == Model::drone) // a triangle, then the folder
+                x = folded (s, p < 0.5f ? 4.0f * p - 1.0f : 3.0f - 4.0f * p, g);
+            else if constexpr (M == Model::chiptune)
+            {
+                // A band-limited pulse (PolyBLEP at both edges), less the mean its width gives it, so moving the width
+                // moves no level under the sound.
+                float q = p - w;
+                q = q < 0.0f ? q + 1.0f : q;
+                x = (p < w ? 1.0f : -1.0f) + polyBlep (p, in, idt) - polyBlep (q, in, idt) - dc;
+            }
+            else if constexpr (M == Model::grain)
+            {
+                gp += gi;
+                if (gp >= 1.0f)
+                    gp -= 1.0f;
+                const float bump = 4.0f * gp * (1.0f - gp);
+                x = dsp::sinTurns (p) * (bump * bump);
+            }
+            else if constexpr (M == Model::metal)
+            {
+                float q = p + mod[i];
+                q = q < 0.0f ? q + 2.0f : q;
+                x = dsp::sinTurns (q - (float) (int) q);
+            }
+            else
+            {
+                float steps = noiseSteps[s] + noiseStepInc[s];
+                int k = (int) steps;
+                steps -= (float) k;
+                uint32_t r = lfsr[s];
+                while (k-- > 0)
+                    r = (r >> 1) | (((r ^ (r >> 1)) & 1u) << 6);
+                lfsr[s] = r, noiseSteps[s] = steps;
+                x = (r & 1u) ? 1.0f : -1.0f;
+            }
+            p += in;
+            if (p >= 1.0f)
+                p -= 1.0f;
+            out[i] += gs != nullptr ? x * gs[i] : x;
+        }
+        phase[s] = p, phaseB[s] = pb, grainPhase[s] = gp;
+    }
+
+    // The folder with first-order antiderivative anti-aliasing, as Organ and Reed run it (Strings, Drone).
+    inline float folded (int s, float raw, float g)
+    {
+        const float u = g * raw;
+        const dsp::Fold f = dsp::fold (u);
+        const float du = u - foldPrevU[s];
+        float x;
+        if (g <= 1.0f)
+            x = 0.5f * (raw + foldPrevX[s]);
+        else if (du > 1.0e-3f || du < -1.0e-3f)
+            x = (f.integral - foldPrevF[s]) / du;
+        else
+            x = dsp::fold (0.5f * (u + foldPrevU[s])).tri;
+        foldPrevU[s] = u, foldPrevF[s] = f.integral, foldPrevX[s] = raw;
+        return x;
+    }
+    // A step of -2 at t = 0 (and +2 for a rising edge, subtracted), smoothed over a sample either side: two-sample
+    // polynomial band-limiting (PolyBLEP) for a phase t in [0, 1) moving dt a sample.
+    static inline float polyBlep (float t, float dt, float idt)
+    {
+        if (t < dt)
+        {
+            const float u = t * idt;
+            return u + u - u * u - 1.0f;
+        }
+        if (t > 1.0f - dt)
+        {
+            const float u = (t - 1.0f) * idt;
+            return u * u + u + u + 1.0f;
+        }
+        return 0.0f;
+    }
+
+    // The Short Delay (Noise, Grain): a comb of 0.25-12 ms with feedback, faded in over the first fifth of the knob.
     void shortDelay (float* x, uint32_t n)
     {
         const float d = std::min (std::max (combDelayNow, 1.0f), (float) (combSize - 2));
