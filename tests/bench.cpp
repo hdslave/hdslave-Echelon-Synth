@@ -5,8 +5,10 @@
 // bench_end().
 //   bench MODE [SECONDS [RATE [BLOCK]]]
 // Modes: hot-<model>-<mono|chord> for organ, reed, metal and noise (everything busy: eight strands or eight held
-// notes, both resonances high, Spring Return and Mix up, every modulation moving, a retrigger every quarter second);
-// typical (an Organ line at Init's settings); stopped (nothing sounding, the transport stopped).
+// notes, both resonances high, Spring Return and Mix up, every modulation moving, a retrigger every quarter second),
+// each also as hot-<model>-<mono|chord>-feedback (both resonances and Spring Return at their tops: the filters
+// sustain themselves and the loop runs away); typical (an Organ line at Init's settings); stopped (nothing sounding,
+// the transport stopped).
 #include "../src/echelon.cpp"
 
 #include <string>
@@ -44,6 +46,9 @@ std::vector<Ev> patch (const std::string& mode, double seconds, double rate, boo
             p (envToSpread, 0.3), p (lfoShape, 5), p (lfoRate, 0.6), p (lfoSlew, 0.3), p (lfoToPitch, 0.05), p (lfoToF2, 0.5),
             p (lfoToSpread, 0.4), p (lfoToCharacter, 0.4), p (springMix, 0.5), p (springReturn, 0.7), p (springDecay, 0.8),
             p (decayRelease, 0.6), p (chordRetrig, 1);
+        // -feedback: both filters past their self-oscillation points and the return over unity (L2's dearest path).
+        if (mode.find ("-feedback") != std::string::npos)
+            p (f1Resonance, 1.0), p (f2Resonance, 1.0), p (springReturn, 1.0);
         // Noise's steps grow with pitch: it plays high.
         const int base = m == 7 ? 72 : 48;
         const int keys[8] = { 0, 4, 7, 11, 14, 17, 21, 24 };

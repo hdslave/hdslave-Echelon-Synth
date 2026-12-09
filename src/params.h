@@ -13,7 +13,7 @@
 #include <strings.h>
 
 #ifndef ECHELON_VERSION
-#define ECHELON_VERSION "0.1.0"
+#define ECHELON_VERSION "0.2.0"
 #endif
 
 namespace echelon
@@ -57,7 +57,7 @@ static_assert (ParamId::count == 72, "the v1 contract has 72 ids");
 enum class Kind : uint8_t { continuous, integer, choice };
 // How a value reads.
 enum class Unit : uint8_t { percent, bipolar, semitones, cutoffHz, attackTime, releaseTime, glideTime, percDecayTime,
-                            lfoRate, springTone, springDecay, outputDb, velocity, character, choice };
+                            lfoRate, springTone, springDecay, outputDb, velocity, character, choice, spread };
 
 struct Param
 {
@@ -133,12 +133,16 @@ inline const char* const lfoSyncChoices[] = { "Free", "Host Sync" };
 inline const char* const gateChoices[] = { "Rest", "Voice", "Perc", "Both" };
 enum class Gate : uint8_t { rest, voice, perc, both };
 
-// The other values a parameter's text depends on: Character reads as the model's function, LFO Rate as Hz or a note
-// value.
+// The other values a parameter's text depends on: Character reads as the model's function, Spread as a share or an
+// interval, LFO Rate as Hz or a note value.
 struct TextContext
 {
     float model = 0.0f, lfoSync = 0.0f;
 };
+// Spread on the six inharmonic models (all but Organ and Strings) is one interval between neighbouring slots, from
+// unison to this many semitones at full (L1, 2026-12-09); on Organ and Strings it opens into the harmonics.
+constexpr float spreadIntervalSemitones = 12.0f;
+inline bool spreadIsInterval (int model) { return model != (int) Model::organ && model != (int) Model::strings; }
 inline const char* characterFunction (int model)
 {
     switch ((Model) model)
@@ -165,7 +169,7 @@ inline constexpr Param paramTable[] = {
     CHOICE (playMode, "Play Mode", "Voice", playModeChoices, 0.0f),
     CHOICE (model, "Model", "Voice", modelChoices, 0.0f),
     CONT (tune, "Tune", "Voice", -24.0f, 24.0f, 0.0f, semitones),
-    CONT (spread, "Spread", "Voice", 0.0f, 1.0f, 0.08f, percent),
+    CONT (spread, "Spread", "Voice", 0.0f, 1.0f, 0.08f, spread),
     CONT (character, "Character", "Voice", 0.0f, 1.0f, 0.15f, character),
     CONT (glide, "Glide", "Voice", 0.0f, 1.0f, 0.0f, glideTime),
     CONT (oscLevel, "Osc Level", "Mixer", 0.0f, 1.0f, 0.7f, percent),
@@ -298,6 +302,10 @@ inline void formatParam (const Param& p, float v, char* text, uint32_t size, con
             std::snprintf (text, size, "%s %.0f %%", characterFunction ((int) context.model), v * 100.0f);
             break;
         case Unit::choice: std::snprintf (text, size, "%s", p.choices[(int) v]); break;
+        case Unit::spread:
+            if (spreadIsInterval ((int) context.model)) std::snprintf (text, size, "%.2f st", v * spreadIntervalSemitones);
+            else std::snprintf (text, size, "%.0f %%", v * 100.0f);
+            break;
     }
 }
 
@@ -355,6 +363,9 @@ inline bool parseParam (const Param& p, const char* text, float& v)
         case Unit::lfoRate: v = (float) (std::log (x / lfoHzRange.shortest) / std::log (lfoHzRange.longest / lfoHzRange.shortest)); break;
         case Unit::outputDb: v = (float) std::sqrt (std::pow (10.0, x / 20.0) / 2.0); break;
         case Unit::velocity: v = (float) (x / 127.0); break;
+        case Unit::spread: // "7.06 st" (an inharmonic model's interval) or a share of the knob, "42 %" or "42"
+            v = (float) (end[0] == 's' && end[1] == 't' ? x / spreadIntervalSemitones : x / 100.0);
+            break;
         default: v = (float) x; break;
     }
     if (! std::isfinite (v)) // a negative "Hz" and the like: no knob reads it

@@ -1,9 +1,11 @@
-// Echelon's preview renders (../Plans/echelon-synth-plan.md, Phase 1): a folded stack, a Metal rhythm played from a
-// scripted note pattern with Perc-only hits, an eight-note chord and a spring-fed drone. Each is a fresh engine at
-// 48 kHz loaded with a factory preset as the plug-in loads one, then played by events at exact frames (as a host's
-// notes and automation arrive). The four are level-matched by measurement: each is scaled to the same gated loudness
-// (an RMS over 400 ms windows that leaves out silence, as in EBU R 128 without its K filter), as loud as the four
-// allow with every peak at or under -1 dBFS. Nothing here judges how they sound.
+// Echelon's preview renders (../Plans/echelon-synth-plan.md): Phase 1's four (a folded stack, a Metal rhythm played
+// from a scripted note pattern with Perc-only hits, an eight-note chord and a spring-fed drone) and Phase 2's three
+// after the lineage check (../Plans/echelon-lineage-check.md): an interval stack, a held stack under a self-sustaining
+// filter tone, and kicks. Each is a fresh engine at 48 kHz loaded with a factory preset as the plug-in loads one (the
+// lineage takes: Init with their own values on top), then played by events at exact frames (as a host's notes and
+// automation arrive). The seven are level-matched by measurement: each is scaled to the same gated loudness (an RMS
+// over 400 ms windows that leaves out silence, as in EBU R 128 without its K filter), as loud as the seven allow with
+// every peak at or under -1 dBFS. Nothing here judges how they sound.
 //   render OUTDIR
 #include "engine.h"
 #include "presets.h"
@@ -23,6 +25,7 @@ struct Take
 {
     std::string file, preset, what;
     double seconds;
+    std::vector<std::pair<uint32_t, float>> values; // on top of the preset's, before the first frame
     std::vector<std::pair<uint64_t, std::function<void (Engine&)>>> events;
     std::vector<float> left, right;
 };
@@ -37,6 +40,8 @@ void play (Take& t)
     presetValuesOf (*findPreset (t.preset.c_str()), values);
     for (uint32_t i = 0; i < paramCount; ++i)
         e.set (paramTable[i].id, values[i]);
+    for (const auto& [id, v] : t.values)
+        e.set (id, v);
     e.recalled();
     e.settle();
     std::stable_sort (t.events.begin(), t.events.end(), [] (const auto& a, const auto& b) { return a.first < b.first; });
@@ -106,7 +111,7 @@ float peakOf (const Take& t)
 int main (int argc, char** argv)
 {
     const std::string dir = argc > 1 ? argv[1] : "build/previews";
-    std::vector<Take> takes (4);
+    std::vector<Take> takes (7);
 
     // 1. A folded stack: the Organ stack in Mono, a slow line in C minor; Character swept up and back down, then
     //    Spread opened, so the folds bloom and the stack fans out into its harmonics.
@@ -177,9 +182,58 @@ int main (int argc, char** argv)
         t.events.push_back ({ at (20.0), [] (Engine& e) { e.droneRelease(); } });
     }
 
+    // 5. The demo's patch 5: a held Mono stack whose eight partials sit a constant interval apart (measured there:
+    //    7.06 semitones), retuned by notes. Metal with no modulation (eight sines) and Spread as that
+    //    interval; Drone holds it, each note retunes it.
+    {
+        Take& t = takes[4];
+        t.file = "05 Interval Stack", t.preset = "init", t.seconds = 24.0;
+        t.what = "Init + Metal, Mono, Spread 7.06 st, Character 0, Env Mode Drone: F3 latches at 0 s, D3 at 6 s, A2 at 12 s, F3 at 16 s; "
+                 "the latch released at 20 s";
+        t.values = { { ParamId::model, 4.0f }, { ParamId::spread, 7.06f / spreadIntervalSemitones }, { ParamId::character, 0.0f },
+                     { ParamId::envMode, 2.0f }, { ParamId::attack, 0.3f } };
+        const int keys[4] = { 53, 50, 45, 53 };
+        const double when[4] = { 0.0, 6.0, 12.0, 16.0 };
+        for (int i = 0; i < 4; ++i)
+            note (t, when[i], when[i] + 0.3, keys[i], 0.8f);
+        t.events.push_back ({ at (20.0), [] (Engine& e) { e.droneRelease(); } });
+    }
+    // 6. The demo's patch 7: a held harmonic stack under a steady tone (measured there: 241.5 Hz, odd harmonics,
+    //    about 85 % of the power, unmoved when the stack retunes). The Organ stack in Drone through F1 as a high-pass
+    //    at 241.5 Hz and full resonance, sustaining itself; notes retune the stack under it.
+    {
+        Take& t = takes[5];
+        t.file = "06 Stack Under a Filter Tone", t.preset = "init", t.seconds = 26.0;
+        t.what = "Init + Organ, Mono, Spread 1.0, Osc Level 0.15, Env Mode Drone, F1 high-pass at 241.5 Hz with Resonance 100 %: C#2 latches "
+                 "at 0 s, G#1 at 8 s, B1 at 14 s; the latch released at 20 s";
+        t.values = { { ParamId::spread, 1.0f }, { ParamId::character, 0.2f }, { ParamId::oscLevel, 0.15f }, { ParamId::envMode, 2.0f },
+                     { ParamId::attack, 0.3f }, { ParamId::f1Mode, 1.0f }, { ParamId::f1Cutoff, cutoffKnob (241.5f) },
+                     { ParamId::f1Resonance, 1.0f } };
+        const int keys[3] = { 37, 32, 35 };
+        const double when[3] = { 0.0, 8.0, 14.0 };
+        for (int i = 0; i < 3; ++i)
+            note (t, when[i], when[i] + 0.3, keys[i], 0.8f);
+        t.events.push_back ({ at (20.0), [] (Engine& e) { e.droneRelease(); } });
+    }
+    // 7. The demo's patch 9: kick-like hits 0.49 s apart (measured there: the pitch falls from 340-470 Hz to about
+    //    45 Hz in 130 ms, the excess over 40 Hz with tau about 40 ms; the level 10 dB down at 150 ms). Perc-only hits
+    //    at E1 (the percussion an octave under the key, as Init sets it), every fourth at G1.
+    {
+        Take& t = takes[6];
+        t.file = "07 Kicks", t.preset = "init", t.seconds = 9.0;
+        t.what = "Init + Osc Level 0, Perc Level 0.9, Perc Tone 0.1, Perc Decay 0.85 (0.9 s to fall 60 dB), Spring Mix 0.1: 16 Perc-only hits 0.49 s apart at E1, every fourth at G1";
+        t.values = { { ParamId::oscLevel, 0.0f }, { ParamId::percLevel, 0.9f }, { ParamId::percTone, 0.1f }, { ParamId::percDecay, 0.85f },
+                     { ParamId::springMix, 0.1f } };
+        for (int i = 0; i < 16; ++i)
+        {
+            const float key = i % 4 == 3 ? 43.0f : 40.0f;
+            t.events.push_back ({ at (0.05 + 0.49 * i), [key] (Engine& e) { e.trigger (Gate::perc, 0.9f, key); } });
+        }
+    }
+
     for (auto& t : takes)
         play (t);
-    // The loudest level all four reach with their peaks at -1 dBFS or under; -16 dB gated at most.
+    // The loudest level all seven reach with their peaks at -1 dBFS or under; -16 dB gated at most.
     double target = -16.0;
     for (const auto& t : takes)
     {

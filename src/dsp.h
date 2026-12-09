@@ -4,6 +4,7 @@
 // std::exp in the engine, when the knob moves.
 #pragma once
 
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 
@@ -112,9 +113,11 @@ struct Noise
 struct Svf
 {
     float a1 = 1.0f, a2 = 0.0f, a3 = 0.0f, k = 2.0f;
+    float g = 0.0f, sat = 0.0f; // sat: how fast the damping grows with the band pass's square (0: a linear filter)
     float ic1 = 0.0f, ic2 = 0.0f;
-    void set (float g, float damping)
+    void set (float gain, float damping)
     {
+        g = gain;
         k = damping;
         a1 = 1.0f / (1.0f + g * (g + k));
         a2 = g * a1;
@@ -131,6 +134,33 @@ struct Svf
         low = v2;
         high = x - k * v1 - v2;
     }
+    // The same with saturation: the damping is k + sat * bp^2, worked out each sample from the band pass that the last
+    // sample's coefficients predict (one sample late, the oscillation's pitch would drift up to a semitone at high
+    // cutoffs). Loud signals near the cutoff are held back, and where k is below zero the filter holds a steady tone
+    // at its cutoff, of amplitude about sqrt (-4 k / (3 sat)) at any cutoff.
+    inline void runSaturating (float x, float& low, float& high)
+    {
+        const float v3 = x - ic2;
+        const float bp = a1 * (ic1 + g * v3);
+        const float damping = k + sat * bp * bp;
+        a1 = 1.0f / (1.0f + g * (g + damping));
+        a2 = g * a1;
+        a3 = g * a2;
+        const float v1 = a1 * ic1 + a2 * v3;
+        const float v2 = ic2 + a2 * ic1 + a3 * v3;
+        ic1 = 2.0f * v1 - ic1;
+        ic2 = 2.0f * v2 - ic2;
+        low = v2;
+        high = x - damping * v1 - v2;
+    }
+    // A filter set to sustain itself (k below zero) that holds nothing yet gets a tiny, fixed push: its tone starts
+    // from silence, the same way every time.
+    void seed()
+    {
+        if (k < 0.0f && std::fabs (ic1) < seedLevel && std::fabs (ic2) < seedLevel)
+            ic1 = seedLevel;
+    }
+    static constexpr float seedLevel = 1.0e-5f;
     void clear() { ic1 = ic2 = 0.0f; }
 };
 // The highest gain an Svf with this damping gives (its resonant peak), low pass or high pass.

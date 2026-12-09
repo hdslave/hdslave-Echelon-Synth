@@ -1,8 +1,11 @@
 // Echelon's engine on its own: the behaviour the CLAP side cannot reach yet (the panel's presses come with the pages
 // in Phase 3) and what is easier to see from inside: the Drone latch (D1), the key plates (D2), Chord's slots, the
-// Perc-only VCA rule, Spring Ping, the models Phase 1 does not build yet.
+// Perc-only VCA rule, Spring Ping, the models Phase 1 does not build yet, and the four lineage changes measured on the
+// output: Spread as an interval (L1), the filters' self-oscillation (L2), Drone's hold on the VCA (L3) and the
+// percussion's pitch fall (L4).
 #include "engine.h"
 
+#include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <vector>
@@ -61,6 +64,37 @@ struct Run
     }
     size_t now() const { return left.size(); }
 };
+
+// The amplitude of a sine at `hz` in x[from, to) (a Hann-windowed single-bin DFT, scaled to the sine's amplitude).
+double toneAt (const std::vector<float>& x, size_t from, size_t to, double hz, double rate)
+{
+    double re = 0.0, im = 0.0, wsum = 0.0;
+    const size_t n = to - from;
+    for (size_t i = 0; i < n; ++i)
+    {
+        const double w = 0.5 - 0.5 * std::cos (2.0 * M_PI * (double) i / (double) n);
+        const double ph = 2.0 * M_PI * hz * (double) i / rate;
+        re += w * x[from + i] * std::cos (ph), im += w * x[from + i] * std::sin (ph);
+        wsum += w;
+    }
+    return 2.0 * std::sqrt (re * re + im * im) / wsum;
+}
+// The frequency of x over [from, to) from its rising zero crossings (each placed by linear interpolation).
+double crossingHz (const std::vector<float>& x, size_t from, size_t to, double rate)
+{
+    double first = -1.0, last = -1.0;
+    int count = 0;
+    for (size_t i = from + 1; i < to; ++i)
+        if (x[i - 1] < 0.0f && x[i] >= 0.0f)
+        {
+            const double t = (double) (i - 1) + (double) x[i - 1] / (double) (x[i - 1] - x[i]);
+            if (first < 0.0)
+                first = t;
+            last = t, ++count;
+        }
+    return count > 1 ? (count - 1) * rate / (last - first) : 0.0;
+}
+double cents (double hz, double reference) { return 1200.0 * std::log2 (hz / reference); }
 
 // D1: choosing Drone arms the latch; the next note latches, later notes retune it, note-offs do nothing; Release, a
 // Play Mode or Env Mode change let go of it while the spring rings on.
@@ -290,17 +324,20 @@ void testPing()
     check (c.left == c.right, "Width 0: centred");
 }
 
-// The models Phase 1 does not build yet play Organ until Phase 2: the same sound to the bit.
+// The models Phase 1 does not build yet play Organ's waveform until Phase 2: at unison the same sound to the bit.
+// (Their Spread differs: Strings opens into the harmonics as Organ does, the other three take the interval, L1.)
 void testFallbackModels()
 {
     testName = "fallback models";
 #ifndef ECHELON_UNIT_SANITIZE
     Run organ;
+    organ.engine.set (ParamId::spread, 0.0f);
     organ.engine.noteOn (55, 0.8f);
     organ.play (24000);
     for (int m : { 1, 2, 5, 6 })
     {
         Run r;
+        r.engine.set (ParamId::spread, 0.0f);
         r.engine.set (ParamId::model, (float) m);
         r.engine.noteOn (55, 0.8f);
         r.play (24000);
@@ -344,6 +381,218 @@ void reportLevels()
 }
 } // namespace
 
+// L1: on the six inharmonic models Spread is one interval between neighbours, 0 to 12 semitones: at 7/12 of the knob
+// each slot sits a fifth over the last (root x 2^(7k/12)), not on the harmonics. Metal at Character 0 is eight sines.
+void testSpreadInterval()
+{
+    testName = "spread interval";
+    Run r;
+    r.engine.set (ParamId::model, 4.0f);
+    r.engine.set (ParamId::character, 0.0f);
+    r.engine.set (ParamId::spread, 7.0f / 12.0f);
+    r.engine.set (ParamId::springMix, 0.0f);
+    r.engine.set (ParamId::f1Cutoff, 1.0f);
+    r.engine.set (ParamId::f2Cutoff, 1.0f);
+    r.engine.set (ParamId::envMode, 1.0f);
+    r.engine.noteOn (45, 1.0f); // A2, 110 Hz
+    r.play (96000);
+    const size_t a = 48000, b = 96000;
+    const double root = toneAt (r.left, a, b, 110.0, 48000.0);
+    for (int k = 0; k < 8; ++k)
+    {
+        const double hz = 110.0 * std::pow (2.0, 7.0 * k / 12.0);
+        const double at = toneAt (r.left, a, b, hz, 48000.0);
+        const double off = std::max (toneAt (r.left, a, b, hz * std::pow (2.0, 0.5 / 12.0), 48000.0),
+                                     toneAt (r.left, a, b, hz * std::pow (2.0, -0.5 / 12.0), 48000.0));
+        check (at > 0.3 * root && at > 20.0 * off, "slot %d at %.1f Hz (%.4f; a quarter tone off %.5f; the root %.4f)", k, hz, at, off, root);
+    }
+    const double third = toneAt (r.left, a, b, 330.0, 48000.0);
+    check (third < 0.02 * root, "no third harmonic: the stack is not harmonic (%.5f against %.4f)", third, root);
+}
+
+// L2: past about 87 % of Resonance a filter holds a tone at its cutoff with nothing playing into it, started by a fixed
+// seed, at a level that stays put whatever the cutoff; the VCA closed, the instance rests. At 85 % it stays silent. The
+// level is calibrated against the demo (../Plans/echelon-lineage-check.md): its self-sustaining patches run 0.9-6.9 dB
+// over their moments without the tone, so the tone alone sits in that range over Init's held note, the same settings
+// but the oscillators on and the resonance at Init's.
+void testSelfOscillation()
+{
+    testName = "self-oscillation";
+    double noteRms = 0.0;
+    {
+        Run r;
+        r.engine.set (ParamId::springMix, 0.0f);
+        r.engine.set (ParamId::envMode, 1.0f);
+        r.engine.noteOn (60, 1.0f);
+        r.play (96000);
+        noteRms = r.rms (72000, 96000);
+    }
+    for (double hz : { 120.0, 1000.0, 6000.0 })
+        for (float resonance : { 0.85f, 1.0f })
+        {
+            Run r;
+            r.engine.set (ParamId::oscLevel, 0.0f);
+            r.engine.set (ParamId::percLevel, 0.0f);
+            r.engine.set (ParamId::springMix, 0.0f);
+            r.engine.set (ParamId::envMode, 1.0f);
+            r.engine.set (ParamId::decayRelease, 0.2f);
+            r.engine.set (ParamId::keyTrack, 0.0f);
+            r.engine.set (ParamId::envToF1, 0.0f);
+            r.engine.set (ParamId::f1Cutoff, cutoffKnob ((float) hz));
+            r.engine.set (ParamId::f1Resonance, resonance);
+            r.engine.set (ParamId::f2Cutoff, 1.0f);
+            r.engine.noteOn (60, 1.0f);
+            r.play (96000);
+            if (resonance < 0.9f)
+            {
+                check (r.peak (0) == 0.0f, "%.0f Hz at 85 %%: silent (%g)", hz, r.peak (0));
+                continue;
+            }
+            const double f = crossingHz (r.left, 48000, 96000, 48000.0), early = r.rms (48000, 72000), late = r.rms (72000, 96000);
+            check (std::fabs (cents (f, hz)) < 25.0, "%.0f Hz at 100 %%: a tone at %.1f Hz (%+.1f cents)", hz, f, cents (f, hz));
+            const double over = 20.0 * std::log10 (late / noteRms);
+            check (over > 0.9 && over < 6.9 && std::fabs (late / early - 1.0) < 0.02,
+                   "%.0f Hz: a steady level, 0.9-6.9 dB over Init's held note (RMS %.4f then %.4f, %+.1f dB over %.4f)", hz, early, late, over, noteRms);
+            r.engine.noteOff (60);
+            r.play (48000 * 3);
+            check (r.engine.resting() && r.peak (96000 + 48000 * 2) == 0.0f, "%.0f Hz: the VCA closed, it rests (%d, %g)", hz,
+                   (int) r.engine.resting(), r.peak (96000 + 48000 * 2));
+        }
+}
+
+// L2: a loop running away holds at about the same level wherever it runs away: in the filters' passband, at a resonant
+// peak, at 20 kHz with the cutoffs at the top (alone, at a resonant peak no louder than in the passband). Measured as
+// the demo was, with the voice playing and without the tone: Init's held note with Return at 100 % runs 0.9-6.9 dB over
+// the note with no return (with Init's spring; a wetter, longer spring raises it more, the limit being on the loop).
+// And the limiter comes in without a step: Return just over 75 % sounds as Return 75 % does.
+void testRunawayLevel()
+{
+    testName = "runaway level";
+    auto drone = [] (Run& r, float osc, float ret) {
+        r.engine.set (ParamId::envMode, 2.0f);
+        r.engine.set (ParamId::oscLevel, osc);
+        r.engine.set (ParamId::springReturn, ret);
+    };
+    for (float cutoff : { 1.0f, 0.7f, 0.5f })
+    {
+        double note[2] = {}, passband = 0.0;
+        for (int withLoop = 0; withLoop < 2; ++withLoop)
+        {
+            Run r; // the note through the same cutoffs, without the return and with it at the top
+            drone (r, 0.7f, withLoop ? 1.0f : 0.0f);
+            r.engine.set (ParamId::f1Cutoff, cutoff), r.engine.set (ParamId::f2Cutoff, cutoff);
+            r.engine.noteOn (48, 1.0f);
+            r.play (48000 * 12);
+            note[withLoop] = r.rms (48000 * 10, 48000 * 12);
+        }
+        const double over = 20.0 * std::log10 (note[1] / note[0]);
+        check (over > 0.9 && over < 6.9, "cutoff %.0f Hz: with the loop running away the note holds %+.1f dB over the note without it (RMS %.4f, %.4f)",
+               cutoffHz (cutoff), over, note[1], note[0]);
+        for (float resonance : { 0.1f, 0.5f, 0.7f })
+        {
+            Run r;
+            drone (r, 0.0f, 1.0f);
+            r.engine.set (ParamId::f1Cutoff, cutoff), r.engine.set (ParamId::f2Cutoff, cutoff);
+            r.engine.set (ParamId::f1Resonance, resonance), r.engine.set (ParamId::f2Resonance, resonance);
+            r.engine.noteOn (48, 1.0f);
+            r.play (48000 * 12);
+            const double level = r.rms (48000 * 10, 48000 * 12);
+            if (resonance < 0.2f)
+                passband = level, check (level > 0.01, "cutoff %.0f Hz, resonance 10 %%: alone, the loop runs away (RMS %.4f)", cutoffHz (cutoff), level);
+            else
+                check (level > 0.003 && level < 1.12 * passband,
+                       "cutoff %.0f Hz, resonance %.0f %%: at the resonant peak no louder than in the passband (RMS %.4f, %.4f)", cutoffHz (cutoff),
+                       100.0 * resonance, level, passband);
+        }
+    }
+    // An eight-note chord at full Osc Level at Return 75 % and just past it, where the loop cannot run away yet: the
+    // limiter, coming in, leaves the level alone.
+    double at[2] = {};
+    for (int i = 0; i < 2; ++i)
+    {
+        Run r;
+        r.engine.set (ParamId::playMode, 1.0f);
+        r.engine.set (ParamId::oscLevel, 1.0f);
+        r.engine.set (ParamId::springMix, 0.5f);
+        r.engine.set (ParamId::springReturn, i == 0 ? 0.75f : 0.7525f);
+        for (int key : { 36, 43, 48, 52, 55, 59, 62, 64 })
+            r.engine.noteOn (key, 1.0f);
+        r.play (48000 * 4);
+        at[i] = r.rms (48000 * 2, 48000 * 4);
+    }
+    check (std::fabs (20.0 * std::log10 (at[1] / at[0])) < 0.01, "Return 75 %% to 75.25 %%: no step where the limiter comes in (RMS %.4f, %.4f)",
+           at[0], at[1]);
+}
+
+// L3: in Drone the latch holds the VCA at the latching note's level while the envelope runs on as AD, so a new note
+// starts the envelope again (it moves F1 through Env to F1) and leaves the level alone. Organ at Spread 0: one sine.
+void testDroneHold()
+{
+    testName = "drone hold";
+    auto drone = [] (Run& r, float envToF1, float cutoff) {
+        r.engine.set (ParamId::spread, 0.0f);
+        r.engine.set (ParamId::character, 0.0f);
+        r.engine.set (ParamId::springMix, 0.0f);
+        r.engine.set (ParamId::attack, 0.0f);
+        r.engine.set (ParamId::decayRelease, 0.3f); // a 60 ms decay
+        r.engine.set (ParamId::keyTrack, 0.0f);
+        r.engine.set (ParamId::envToF1, envToF1);
+        r.engine.set (ParamId::f1Cutoff, cutoff);
+        r.engine.set (ParamId::envMode, 2.0f);
+    };
+    {
+        Run r;
+        drone (r, 0.0f, 1.0f);
+        r.engine.noteOn (48, 0.6f);
+        r.play (24000);
+        const double before = r.rms (12000, 24000);
+        r.engine.noteOn (55, 1.0f); // louder: the level stays the latch's, through the new envelope's peak and after it
+        r.play (24000);
+        const double peak = r.rms (24000 + 48, 24000 + 720), after = r.rms (36000, 48000);
+        // (At the peak, 3 %: the note's percussion gate shares the VCA, so the oscillators meet the mixer's clip a little
+        // lower for those milliseconds, the Perc-only rule's way. The envelope opening the VCA would add 47 %.)
+        check (r.engine.droneLatched() && std::fabs (peak / before - 1.0) < 0.03 && std::fabs (after / before - 1.0) < 0.01,
+               "a new note leaves the level (RMS %.4f, then %.4f at the envelope's peak, %.4f after)", before, peak, after);
+    }
+    {
+        Run r;
+        drone (r, 0.6f, cutoffKnob (80.0f));
+        r.engine.noteOn (60, 0.8f);
+        r.play (24000);
+        const double closed = r.rms (19200, 24000);
+        r.engine.noteOn (62, 0.8f);
+        r.play (24000);
+        const double opened = r.rms (24000 + 48, 24000 + 720); // 1-15 ms after the note
+        check (opened > 3.0 * closed, "a new note opens F1 again (RMS %.4f, then %.4f just after the note)", closed, opened);
+        check (r.rms (48000 - 4800, 48000) < 1.5 * closed, "and it closes as the envelope decays (%.4f)", r.rms (48000 - 4800, 48000));
+    }
+}
+
+// L4: the thump starts ten times over its final pitch and falls back with a time constant of 40 ms. Perc only, Perc
+// Tone 0 (the thump alone), the filters open; its final pitch is the note's (Perc Pitch 0).
+void testPercFall()
+{
+    testName = "perc fall";
+    Run r;
+    r.engine.set (ParamId::oscLevel, 0.0f);
+    r.engine.set (ParamId::percLevel, 1.0f);
+    r.engine.set (ParamId::percTone, 0.0f);
+    r.engine.set (ParamId::percDecay, 1.0f);
+    r.engine.set (ParamId::percPitch, 0.0f);
+    r.engine.set (ParamId::springMix, 0.0f);
+    r.engine.set (ParamId::f1Cutoff, 1.0f);
+    r.engine.set (ParamId::f2Cutoff, 1.0f);
+    r.engine.noteOn (33, 1.0f); // A1, 55 Hz
+    r.play (24000);
+    for (double ms : { 20.0, 40.0, 80.0, 120.0, 300.0 })
+    {
+        const double expected = 55.0 * (1.0 + 9.0 * std::exp (-ms / 40.0));
+        const size_t at = (size_t) (ms * 48.0), half = (size_t) (48000.0 / expected); // a window of about two periods
+        const double f = crossingHz (r.left, at - half, at + half, 48000.0);
+        check (std::fabs (cents (f, expected)) < 60.0, "at %.0f ms: %.1f Hz, expected %.1f (%+.0f cents)", ms, f, expected, cents (f, expected));
+    }
+}
+
 int main (int argc, char**)
 {
     testDrone();
@@ -352,6 +601,11 @@ int main (int argc, char**)
     testPercOnly();
     testPing();
     testFallbackModels();
+    testSpreadInterval();
+    testSelfOscillation();
+    testRunawayLevel();
+    testDroneHold();
+    testPercFall();
     if (argc > 1)
         reportLevels();
     std::printf ("unit: %d checks, %d failed\n", checks, failures);

@@ -3,7 +3,7 @@
 
 namespace
 {
-// The parameters of Echelon 0.1.0, in its table's order: the random scenarios draw for these.
+// The parameters of Echelon 0.1.0 (the same in 0.2.0), in its table's order: the random scenarios draw for these.
 const std::vector<std::string> order01 {
     "Play Mode", "Model", "Tune", "Spread", "Character", "Glide", "Osc Level", "Perc Level", "Mixer Drive", "Perc Pitch", "Perc Tone",
     "Perc Decay", "F1 Mode", "F1 Cutoff", "F1 Resonance", "F2 Cutoff", "F2 Resonance", "Key Track", "Env Mode", "Attack",
@@ -121,8 +121,53 @@ std::vector<Scenario> scenarios()
                      param (90007, 34, 0.5), off (100003, 60), off (110000, 52), param (120011, 0, (double) (r % 2)), on (121000, 45) };
         list.push_back (s);
     }
+    // Echelon 0.2.0's lineage changes. Spread as an interval (L1): Metal's stack a fifth apart.
+    {
+        Scenario s;
+        s.name = "spread-interval";
+        s.values = { { "Model", 4 }, { "Spread", 7.0 / 12.0 }, { "Character", 0.3 } };
+        s.events = phrase();
+        s.seconds = 4.0;
+        list.push_back (s);
+    }
+    // The filters past their self-oscillation points (L2), nothing playing into them: held, the cutoff moved, let go,
+    // played again, All Sound Off.
+    {
+        Scenario s;
+        s.name = "self-oscillation";
+        s.values = { { "Osc Level", 0.0 }, { "F1 Resonance", 1.0 }, { "F2 Resonance", 0.95 }, { "F1 Cutoff", 0.5 }, { "F2 Cutoff", 0.7 },
+                     { "Env Mode", 1 }, { "Spring Mix", 0.3 }, { "LFO to F2", 0.3 } };
+        s.events = { on (0, 48), param (48000, 13, 0.6), off (96000, 48), on (120000, 55), midi (150000, 0xb0, 120, 0) };
+        s.seconds = 4.0;
+        list.push_back (s);
+    }
+    // The return running away from a Drone (L2): fed, then alone, retuned, brought under unity and over it again.
+    {
+        Scenario s;
+        s.name = "return-runaway";
+        s.values = { { "Env Mode", 2 }, { "Osc Level", 0.3 }, { "Spring Return", 1.0 }, { "Spring Mix", 0.5 }, { "Spring Decay", 0.8 } };
+        s.events = { on (1000, 48), off (2000, 48), param (48000, 6, 0.0), on (96000, 55), off (97000, 55), param (150000, 34, 0.6),
+                     param (170000, 34, 1.0) };
+        silence (s.events, 230000, { 55 });
+        s.seconds = 5.0;
+        list.push_back (s);
+    }
+    // Drone's hold with the envelope running on (L3): each note moves F1, Character and Spread, not the level.
+    {
+        Scenario s;
+        s.name = "drone-envelope";
+        s.values = { { "Env Mode", 2 }, { "Model", 3 }, { "Env to F1", 0.6 }, { "Env to Character", 0.4 }, { "Env to Spread", 0.3 },
+                     { "F1 Cutoff", 0.35 }, { "Decay/Release", 0.4 } };
+        for (int i = 0; i < 12; ++i)
+        {
+            s.events.push_back (on ((uint64_t) i * 12000 + 7, 43 + (i * 5) % 12, 0.4 + 0.05 * i));
+            s.events.push_back (off ((uint64_t) i * 12000 + 3000, 43 + (i * 5) % 12));
+        }
+        s.seconds = 4.0;
+        list.push_back (s);
+    }
     // Other block sizes (each the same sound as its 128-frame twin) and other rates.
-    for (const char* base : { "random-0", "drone-latch", "preset-reed-chord" })
+    for (const char* base : { "random-0", "drone-latch", "preset-reed-chord", "self-oscillation", "return-runaway" })
         for (uint32_t block : { 1u, 37u, 4096u })
         {
             Scenario s = *std::find_if (list.begin(), list.end(), [base] (const Scenario& x) { return x.name == base; });

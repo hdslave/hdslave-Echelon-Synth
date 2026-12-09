@@ -1,6 +1,6 @@
 // Echelon's host tests: the built plug-in, loaded from its file and played as hdslaveOS plays it
 // (../Workflow/host-facts.md, "Tests every plug-in should have for these"), plus its own contract: parameters, state,
-// presets, the spring's bounded return.
+// presets, feedback that dies away below the self-oscillation points and holds above them.
 //   host PLUGIN.clap LOADHOOK.clap
 #include "harness.h"
 
@@ -124,6 +124,15 @@ void testParams()
     p.render (128, 128, { param (0, id::model, 4) }, L, R);
     p.params->value_to_text (p.plugin, id::character, 0.5, text, sizeof (text));
     check (std::strstr (text, "FM Depth") != nullptr, "Metal's Character reads FM Depth (%s)", text);
+    // Spread reads as the interval between neighbours on the inharmonic models, as a share on Organ and Strings (L1).
+    p.params->value_to_text (p.plugin, id::spread, 0.5, text, sizeof (text));
+    check (std::strcmp (text, "6.00 st") == 0, "Metal's Spread 0.5 reads 6.00 st (%s)", text);
+    double back = 0.0;
+    check (p.params->text_to_value (p.plugin, id::spread, "7.06 st", &back) && std::fabs (back - 7.06 / 12.0) < 1e-6, "7.06 st reads back (%.5f)", back);
+    check (p.params->text_to_value (p.plugin, id::spread, "42 %", &back) && std::fabs (back - 0.42) < 1e-6, "42 %% reads back (%.5f)", back);
+    p.render (128, 128, { param (128, id::model, 0) }, L, R); // the harness counts frames from activation
+    p.params->value_to_text (p.plugin, id::spread, 0.5, text, sizeof (text));
+    check (std::strcmp (text, "50 %") == 0, "Organ's Spread 0.5 reads 50 %% (%s)", text);
     check (host.callbacks > 0, "a Model change asks for the texts to be read again");
 }
 
@@ -405,52 +414,80 @@ void testSettingsWithNote()
     check (peakOf (L) == 0.0f, "Osc Level 0 sent with the note: silent (%g)", peakOf (L));
 }
 
-// The plan's acceptance: feedback decays at the maximum settings (Return, both resonances, drive, spring decay).
-// Held for 10 s (the VCA open, so the return loop is closed) it does not grow; let go, it dies away.
-void testSpringBounded()
+// The plan's acceptance for feedback (L2). Below the self-oscillation points it dies away: Spring Return at 75 % (Phase
+// 1's top), the resonances at 85 %, everything else at its most. Above them a tone forms that holds a steady level,
+// finite and under 0 dBFS; All Sound Off clears it at once; with the VCA closed the instance comes to rest. And the
+// return alone, the filters well below their points, runs away from silence near the top of Return and is held by the
+// limiter.
+void testFeedback()
 {
-    testName = "spring return bounded";
+    testName = "feedback";
     Host host;
+    const std::vector<Event> most { param (0, id::springMix, 1), param (0, id::springDecay, 1), param (0, id::springTone, 1),
+                                    param (0, id::mixerDrive, 1), param (0, id::f1Cutoff, 0.55), param (0, id::f2Cutoff, 0.55),
+                                    param (0, id::output, 0.3), param (0, id::character, 1), param (0, id::percLevel, 1) };
+    auto with = [&] (std::vector<Event> e) {
+        e.insert (e.begin(), most.begin(), most.end());
+        return e;
+    };
     for (int f1HighPass = 0; f1HighPass < 2; ++f1HighPass)
     {
-        Instance p (library, &host.clap);
-        p.activate();
-        clearOut();
-        p.render (48000 * 50, 128,
-                  { param (0, id::springReturn, 1), param (0, id::springMix, 1), param (0, id::springDecay, 1), param (0, id::springTone, 1),
-                    param (0, id::f1Resonance, 1), param (0, id::f2Resonance, 1), param (0, id::mixerDrive, 1), param (0, id::f1Mode, f1HighPass),
-                    param (0, id::f1Cutoff, 0.55), param (0, id::f2Cutoff, 0.6), param (0, id::output, 0.3), param (0, id::character, 1),
-                    param (0, id::percLevel, 1), on (0, 36, 1.0), on (0, 43, 1.0), off (48000 * 10, 36), off (48000 * 10, 43) },
-                  L, R);
-        check (finite (L) && finite (R), "HP %d: finite", f1HighPass);
-        const double early = rmsOf (L, 48000 * 4, 48000 * 5), late = rmsOf (L, 48000 * 9, 48000 * 10);
-        check (late < 1.5 * early + 1e-6, "HP %d: held, it does not grow (%.4f then %.4f)", f1HighPass, early, late);
-        double before = 0.0;
-        bool falling = true;
-        for (int s = 12; s < 50; s += 3)
-        {
-            const double rms = rmsOf (L, (size_t) s * 48000, (size_t) (s + 1) * 48000);
-            if (s > 12 && rms > before * 1.05 && rms > 1e-7)
-                falling = false;
-            before = rms;
-        }
-        check (falling, "HP %d: let go, the tail falls", f1HighPass);
-        check (peakOf (L, 48000 * 48) == 0.0f, "HP %d: silent to the bit by 48 s (%g)", f1HighPass, peakOf (L, 48000 * 48));
-
-        // The loop alone: the note held (the VCA open, the loop closed), the oscillators turned off, both cutoffs on one
-        // frequency (their resonant peaks multiply: the case the bound is made for). With a loop gain under 1 what
-        // circulates dies away; over 1 the saturation would hold it up for ever.
+        // Below the points: the note held (the VCA open, the loop closed), the oscillators turned off at 3 s, both
+        // cutoffs on one frequency (their resonant peaks multiply: the case the bound is made for).
         Instance q (library, &host.clap);
         q.activate();
         clearOut();
         q.render (48000 * 40, 128,
-                  { param (0, id::springReturn, 1), param (0, id::springMix, 1), param (0, id::springDecay, 1), param (0, id::springTone, 1),
-                    param (0, id::f1Resonance, 1), param (0, id::f2Resonance, 1), param (0, id::mixerDrive, 1), param (0, id::f1Mode, f1HighPass),
-                    param (0, id::f1Cutoff, 0.55), param (0, id::f2Cutoff, 0.55), param (0, id::output, 0.3), param (0, id::character, 1),
-                    param (0, id::springTone, 0.3), on (0, 36, 1.0), on (0, 43, 1.0), param (48000 * 3, id::oscLevel, 0.0) },
+                  with ({ param (0, id::springReturn, 0.75), param (0, id::f1Resonance, 0.85), param (0, id::f2Resonance, 0.85),
+                          param (0, id::f1Mode, f1HighPass), on (0, 36, 1.0), on (0, 43, 1.0), param (48000 * 3, id::oscLevel, 0.0) }),
                   L, R);
         const double fed = rmsOf (L, 48000 * 2, 48000 * 3), left = rmsOf (L, 48000 * 38, 48000 * 40);
-        check (left < 1e-3 * fed, "HP %d: held open with nothing playing, the loop dies away (%.3g, 35 s later %.3g)", f1HighPass, fed, left);
+        check (finite (L) && left < 1e-3 * fed, "HP %d: below the points, held open with nothing playing, it dies away (%.3g, 35 s later %.3g)",
+               f1HighPass, fed, left);
+
+        // Above them: Return and both resonances at their tops, the note held for 10 s, then All Sound Off.
+        Instance p (library, &host.clap);
+        p.activate();
+        clearOut();
+        p.render (48000 * 12, 128,
+                  with ({ param (0, id::springReturn, 1), param (0, id::f1Resonance, 1), param (0, id::f2Resonance, 1),
+                          param (0, id::f1Mode, f1HighPass), on (0, 36, 1.0), on (0, 43, 1.0), midi (48000 * 10, 0xb0, 120, 0) }),
+                  L, R);
+        const double early = rmsOf (L, 48000 * 4, 48000 * 5), late = rmsOf (L, 48000 * 9, 48000 * 10);
+        check (finite (L) && finite (R) && peakOf (L) <= 1.0f && peakOf (R) <= 1.0f, "HP %d: finite, under 0 dBFS (peak %g)", f1HighPass,
+               peakOf (L));
+        check (late > 0.02 && late < 1.5 * early && late > 0.67 * early, "HP %d: above the points a steady tone (%.4f then %.4f)", f1HighPass,
+               early, late);
+        check (peakOf (L, 48000 * 10 + 240) == 0.0f && peakOf (R, 48000 * 10 + 240) == 0.0f, "HP %d: silent 5 ms after All Sound Off (%g)",
+               f1HighPass, peakOf (L, 48000 * 10 + 240));
+
+        // The same, let go: the VCA closes and the instance comes to rest, silent to the bit.
+        Instance v (library, &host.clap);
+        v.activate();
+        clearOut();
+        v.render (48000 * 50, 128,
+                  with ({ param (0, id::springReturn, 1), param (0, id::f1Resonance, 1), param (0, id::f2Resonance, 1),
+                          param (0, id::f1Mode, f1HighPass), on (0, 36, 1.0), on (0, 43, 1.0), off (48000 * 10, 36), off (48000 * 10, 43) }),
+                  L, R);
+        check (finite (L) && peakOf (L, 48000 * 45) == 0.0f, "HP %d: let go, silent to the bit by 45 s (%g)", f1HighPass, peakOf (L, 48000 * 45));
+    }
+    // The return alone: Drone holds the VCA open, nothing plays into the mixer, the filters at their Init resonance. At
+    // 100 % Return the loop starts from a fixed push and runs away to a level the limiter holds; at 75 % nothing sounds.
+    for (double ret : { 0.75, 1.0 })
+    {
+        Instance d (library, &host.clap);
+        d.activate();
+        clearOut();
+        d.render (48000 * 20, 128,
+                  { param (0, id::envMode, 2), param (0, id::oscLevel, 0), param (0, id::percLevel, 0), param (0, id::springMix, 0.5),
+                    param (0, id::springReturn, ret), param (0, id::springDecay, 1), on (0, 48, 1.0), off (4800, 48) },
+                  L, R);
+        const double a = rmsOf (L, 48000 * 16, 48000 * 18), b = rmsOf (L, 48000 * 18, 48000 * 20);
+        if (ret < 1.0)
+            check (peakOf (L) == 0.0f, "Return 75 %%, nothing playing: silent (%g)", peakOf (L));
+        else
+            check (finite (L) && b > 0.1 && b < 0.8 && b < 1.25 * a && b > 0.8 * a, "Return 100 %%: the loop runs away and holds (%.4f then %.4f)",
+                   a, b);
     }
 }
 
@@ -518,7 +555,7 @@ int main (int argc, char** argv)
     testSilence();
     testLoads();
     testSettingsWithNote();
-    testSpringBounded();
+    testFeedback();
     testWidth();
     testRates();
     testTail();

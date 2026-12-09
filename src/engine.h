@@ -7,7 +7,10 @@
 // frame. Nothing changes at the edge of a block, so the output does not depend on how the host cuts its blocks.
 //
 // Phase 1 of ../Plans/echelon-synth-plan.md: the Organ, Reed, Metal and Noise models (the other four play Organ),
-// Mono and Chord, the Drone latch (D1) and the key-plate latches (D2). The sequencer is Phase 2.
+// Mono and Chord, the Drone latch (D1) and the key-plate latches (D2). 0.2.0 begins Phase 2 with the four lineage
+// changes (../Plans/echelon-lineage-check.md): Spread as an interval on all but Organ and Strings (L1), filters that
+// self-oscillate and a Return that can run away, held by a limiter (L2), Drone holding the VCA while the envelope
+// runs on (L3), and a deeper, slower percussion fall (L4). The sequencer and the other models are still to come.
 #pragma once
 
 #include "dsp.h"
@@ -38,16 +41,11 @@ inline Built builtModel (int model)
         default: return Built::organ;
     }
 }
-// Each model's pitch ratios at full Spread, slot 0 the root. Organ's are harmonic, the others inharmonic (the plan,
-// "Spread"). The ratios themselves are prototype choices (README).
-inline constexpr float spreadRatio[4][slotCount] = {
-    { 1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f, 8.0f },
-    { 1.0f, 1.122f, 1.335f, 1.498f, 1.782f, 2.0f, 2.245f, 2.997f },
-    { 1.0f, 1.47f, 2.09f, 2.56f, 3.01f, 3.63f, 4.37f, 5.14f },
-    { 1.0f, 1.31f, 1.73f, 2.11f, 2.83f, 3.37f, 4.42f, 5.67f },
-};
-// Spread's first part, up to spreadBeatEnd of the knob, opens unison into a beating zone of +-30 cents; the rest moves
-// on into the model's ratios.
+// Spread on Organ and Strings: the slots' pitch ratios at full Spread are harmonics 1-8. The six other models take
+// one interval between neighbours instead (L1, spreadIsInterval in params.h).
+inline constexpr float harmonicRatio[slotCount] = { 1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f, 8.0f };
+// Spread's first part on Organ and Strings, up to spreadBeatEnd of the knob, opens unison into a beating zone of
+// +-30 cents; the rest moves on into the harmonics.
 constexpr float spreadBeatEnd = 0.15f, spreadBeatCents = 30.0f;
 // Each model's level into the mixer at Osc Level 100 %. All 1 in Phase 1: the models' levels follow Character
 // differently (README, "Levels"), so no single trim levels them; how they should is for the owner to choose by ear.
@@ -56,9 +54,32 @@ constexpr float chordLevel = 0.62f; // a Chord slot's level, before 1 / sqrt (sl
 constexpr float reedPairRatio = 1.0040508f; // the Reed pair: 7 cents either side of the slot's pitch
 constexpr float metalModRatio = 1.41421356f;
 constexpr int noisePeriod = 127; // the Noise model's 7-bit shift register repeats every 127 steps: its pitch
+// The thump's pitch starts percFallDepth + 1 times over its final pitch (about 3.3 octaves) and falls back with a
+// time constant of percFallSeconds (L4, 2026-12-09; Phase 1 had 4 times and 12 ms).
+constexpr float percFallDepth = 9.0f, percFallSeconds = 0.040f;
 constexpr float mixHeadroom = 2.5f;
 constexpr float springIn = 0.5f, springWetTrim = 1.6f;
-constexpr float springLoopMargin = 0.8f; // the spring loop's gain stays under this at its worst frequency
+// Spring Return: up to returnOverStart of the knob the loop's gain at its worst frequency is Return x springLoopMargin,
+// so whatever the knobs it dies away (Phase 1's whole range). Past it the gain moves on to springLoopMargin +
+// returnOverTop over the loop with the filters at their passband gain and the tank at its mean gain, not their peaks:
+// near the top the loop runs away in the filters' passband (sooner at a resonant peak), and the return's limiter holds
+// the tone (L2, 2026-12-09).
+constexpr float springLoopMargin = 0.8f, returnOverStart = 0.75f;
+constexpr double returnOverTop = 0.5;
+// The return's limiter, past returnOverStart only: unity to the knee, then soft to the ceiling, both divided by the most
+// the drive and the filters can amplify. Where it comes in the return's own level stays under the knee (an eight-note
+// chord at full Osc Level reads the same at Return 75 % and 75.25 %, within 0.01 dB). Measured as the demo was, the voice playing with the tone and without it: a loop running away
+// raises Init's held note 1.1-2.4 dB (across the cutoffs) to 3.7 dB (Init's own), and the Spring Drone preset 3.9 dB,
+// within the 0.9-6.9 dB of the demo's self-sustaining patches (../Plans/echelon-lineage-check.md). The limit is on the
+// loop, so a wetter, longer spring raises it more.
+constexpr float returnKnee = 0.063f, returnCeiling = 0.098f;
+constexpr float loopSeed = 1.0e-5f; // the push a loop set to run away gets when nothing circulates
+// Resonance past resonanceSatStart (L2): the filter saturates more and more, and its damping falls on below zero, so
+// from about 87 % of the knob it holds a tone at its cutoff, at about the same amplitude whatever the cutoff: about
+// 3 dB over a held note at Init's levels, as the demo's tone sits over its patches (the amplitude goes as
+// 1 / sqrt (resonanceSatTop); the pitch and the waveform do not move with it).
+constexpr float resonanceSatStart = 0.8f, resonanceDampingDrop = 0.32f, resonanceSatTop = 7.0f;
+constexpr float resonanceBoundFloor = 0.02f; // the return's bound counts any lower damping as Phase 1's top (a Q of 50)
 constexpr float limiterKnee = 0.8f;
 constexpr uint32_t quietTicksToRest = 256; // 4096 quiet frames, and the spring is cleared and stops being worked
 constexpr float quietLevel = 1.0e-7f;
@@ -70,9 +91,8 @@ public:
     {
         for (uint32_t i = 0; i < paramCount; ++i)
             knob[paramTable[i].id] = paramTable[i].def;
-        for (int m = 0; m < 4; ++m)
-            for (int s = 0; s < slotCount; ++s)
-                ratioOctaves[m][s] = (float) std::log2 ((double) spreadRatio[m][s]);
+        for (int s = 0; s < slotCount; ++s)
+            ratioOctaves[s] = (float) std::log2 ((double) harmonicRatio[s]);
         for (int n = 0; n <= slotCount; ++n)
             chordNorm[n] = chordLevel / (float) std::sqrt ((double) std::max (n, 1));
     }
@@ -101,11 +121,12 @@ public:
         const float old = knob[id];
         if (old == v)
             return;
+        const bool wasDrone = droneMode();
         knob[id] = v;
         switch (id)
         {
-            case ParamId::playMode: modeChanged (true); break;
-            case ParamId::envMode: modeChanged (false); break;
+            case ParamId::playMode: modeChanged (true, wasDrone); break;
+            case ParamId::envMode: modeChanged (false, wasDrone); break;
             case ParamId::model: modelChanged(); break;
             case ParamId::lfoRate:
             case ParamId::lfoSync: reanchorLfo (old, id); break;
@@ -149,6 +170,8 @@ public:
     {
         envLevel = envPeak = 0.0f;
         envStage = Stage::idle;
+        holdLevel = holdPeak = 0.0f;
+        holdStage = Stage::idle;
         percLevel = percPeak = percRamp = 0.0f;
         percStage = Stage::idle;
         monoCount = 0;
@@ -165,7 +188,7 @@ public:
         f1.clear();
         f2.clear();
         wetFade = 1.0f;
-        wetFading = pingDue = false;
+        wetFading = pingDue = loopSeedDue = loopSeeded = false;
         playModeReport = false;
         quietTicks = quietTicksToRest, tickBusy = false, tickPeak = 0.0f; // nothing sounds: at rest
         controlDue = true;
@@ -302,8 +325,9 @@ public:
             }
         if (playMode() != 1)
         {
+            const bool wasDrone = droneMode();
             knob[ParamId::playMode] = 1.0f;
-            modeChanged (true);
+            modeChanged (true, wasDrone);
             playModeReport = true;
         }
         chordOn (Owner::plate, -1, -1, -1, plate, platePitch (plate), knob[ParamId::stepVelocity (plate)]);
@@ -332,7 +356,8 @@ public:
     {
         if (! droneMode() || drone == DroneState::latched)
             return;
-        latchDrone (haveNote ? (int) lastNote : initRootNote, 1.0f);
+        const int key = haveNote ? (int) lastNote : initRootNote;
+        latchDrone (key, (float) key, 1.0f);
     }
     void springPing()
     {
@@ -345,9 +370,13 @@ public:
     {
         if (g == Gate::rest)
             return;
-        if (g == Gate::voice || g == Gate::both)
+        if ((g == Gate::voice || g == Gate::both) && drone == DroneState::armed)
+            latchDrone (-1, note, velocity); // in Drone a step's note latches as a played one does (no key to choke)
+        else if (g == Gate::voice || g == Gate::both)
         {
             pitchTarget = lastNote = note, haveNote = true;
+            if (drone == DroneState::latched)
+                droneKey = -1; // the latch moves to the step's pitch, as for a new note
             triggerEnv (velocity);
         }
         if (g == Gate::perc || g == Gate::both)
@@ -445,7 +474,7 @@ private:
 
     // Knobs by id, and what follows from them.
     float knob[ParamId::count] {};
-    float ratioOctaves[4][slotCount] {};
+    float ratioOctaves[slotCount] {};
     float chordNorm[slotCount + 1] {};
     float rate = 48000.0f;
     bool dirty = true, controlDue = true;
@@ -467,6 +496,10 @@ private:
     // The envelope (amp and modulation) and the percussion.
     Stage envStage = Stage::idle, percStage = Stage::idle;
     float envLevel = 0.0f, envPeak = 0.0f;
+    // Drone's hold on the VCA (L3): rises along the attack to the latching note's level, holds while latched, falls at
+    // Decay/Release when the latch goes. In Drone it alone opens the VCA for the oscillators; the envelope modulates.
+    Stage holdStage = Stage::idle;
+    float holdLevel = 0.0f, holdPeak = 0.0f;
     float attackCoef = 0.0f, releaseCoef = 0.0f, holdCoef = 0.0f, chokeStep = 0.0f;
     float percLevel = 0.0f, percPeak = 0.0f, percRamp = 0.0f, percRampStep = 0.0f, percCoef = 0.0f;
     float thumpPhase = 0.0f, thumpInc = 0.0f, thumpBend = 0.0f, thumpBendCoef = 0.0f, clickLevel = 0.0f, clickCoef = 0.0f;
@@ -492,6 +525,8 @@ private:
     bool f1HighPass = false;
     float driveGain = 1.0f, drivePost = mixHeadroom;
     float returnSample = 0.0f, returnGainTarget = 0.0f;
+    bool returnRuns = false, loopSeedDue = false, loopSeeded = false, returnLimits = false;
+    float returnKneeNow = returnKnee, returnSpanNow = returnCeiling - returnKnee, returnSpanInv = 1.0f / (returnCeiling - returnKnee);
     Smoothed smooth[smoothCount];
     float keyTrackNow = (float) initRootNote;
 
@@ -551,7 +586,7 @@ private:
         stealStep = 1.0f / std::max (1.0f, stealSeconds * rate);
         percCoef = perSample (timeOf (percDecayRange, knob[ParamId::percDecay]));
         percRampStep = 1.0f / std::max (1.0f, 0.0003f * rate);
-        thumpBendCoef = (float) std::exp (-1.0 / (0.012 * rate));
+        thumpBendCoef = (float) std::exp (-1.0 / ((double) percFallSeconds * rate));
         clickCoef = (float) std::exp (-1.0 / (0.0015 * rate));
         const double slew = (double) knob[ParamId::lfoSlew] * knob[ParamId::lfoSlew];
         lfoSlewCoef = perTick (slew);
@@ -565,24 +600,54 @@ private:
         driveGain = (float) std::exp ((double) knob[ParamId::mixerDrive] * std::log (16.0));
         drivePost = mixHeadroom / (float) std::sqrt ((double) driveGain);
         f1HighPass = knob[ParamId::f1Mode] >= 0.5f;
-        // Resonance: damping 2 (none) to 0.02 (a Q of 50), exponential over the knob.
-        f1.k = (float) (2.0 * std::exp (-std::log (100.0) * knob[ParamId::f1Resonance]));
-        f2.k = (float) (2.0 * std::exp (-std::log (100.0) * knob[ParamId::f2Resonance]));
+        resonanceOf (knob[ParamId::f1Resonance], f1);
+        resonanceOf (knob[ParamId::f2Resonance], f2);
         // The spring: the loop falls 60 dB in Spring Decay; damping by Spring Tone.
         const double t60 = timeOf (springDecayRange, knob[ParamId::springDecay]);
         tankGain = (float) std::pow (10.0, -3.0 * (double) tankLength / (t60 * rate));
         tankDamp = (float) (1.0 - std::exp (-2.0 * M_PI * springToneHz (knob[ParamId::springTone]) / rate));
         satOffset = dsp::softClip (satBias);
         tankModInc = 0.53f / rate;
-        // The return: Spring Return of the most the loop can take. Every part of the loop is bounded: the drive's
+        // The return: a share of the most the loop can take. Every part of the loop is bounded: the drive's
         // small-signal gain sqrt (driveGain) (the clip's slope is at most 1), both filters' resonant peaks, the VCA
         // (at most 1), the tank's input and its peak 1 / (1 - 1.0025 g) (the DC blocker's peak is 1.0025; the damping,
-        // the allpasses and the saturation add none). Keeping their product under springLoopMargin, the loop always
-        // dies away, whatever the knobs.
+        // the allpasses and the saturation add none). Up to returnOverStart their product stays under springLoopMargin
+        // and the loop always dies away, whatever the knobs. Past it the gain moves (with the square of the way there)
+        // to springLoopMargin + returnOverTop over the same loop with both filters at a gain of 1 and the tank at its
+        // mean gain over frequency, 1 / sqrt (1 - (1.0025 g)^2). The limiter comes in with it.
         const double tankPeak = 1.0 / (1.0 - 1.0025 * (double) tankGain);
-        const double loop = std::sqrt ((double) driveGain) * svfPeak (f1.k) * svfPeak (f2.k) * springIn * tankPeak;
-        returnGainTarget = (float) ((double) knob[ParamId::springReturn] * springLoopMargin / loop);
+        const double drive = std::sqrt ((double) driveGain);
+        const double peak1 = svfPeak (std::max (f1.k, resonanceBoundFloor)), peak2 = svfPeak (std::max (f2.k, resonanceBoundFloor));
+        const double loop = drive * peak1 * peak2 * springIn * tankPeak; // in Phase 1's order: the same gain to the bit up to returnOverStart
+        const double tankMean = 1.0 / std::sqrt (1.0 - 1.0025 * 1.0025 * (double) tankGain * (double) tankGain);
+        const double flat = drive * springIn * tankMean;
+        const float r = knob[ParamId::springReturn];
+        double gain = (double) r * springLoopMargin / loop;
+        returnLimits = r > returnOverStart;
+        if (returnLimits)
+        {
+            const double s = ((double) r - returnOverStart) / (1.0 - returnOverStart);
+            gain += ((springLoopMargin + returnOverTop) / flat - gain) * s * s;
+            // The limit is set for the far side of the drive and the filters: divided by the most they can amplify,
+            // so a loop running away at a resonant peak holds at the VCA no louder than one in their passband.
+            const double scale = 1.0 / (drive * peak1 * peak2);
+            returnKneeNow = (float) (returnKnee * scale);
+            returnSpanNow = (float) ((returnCeiling - returnKnee) * scale);
+            returnSpanInv = 1.0f / returnSpanNow;
+        }
+        returnGainTarget = (float) gain;
+        returnRuns = gain * loop > 1.0; // the loop can pass unity at its worst frequency
+        loopSeeded = false;
     }
+    // Resonance: damping 2 (none) to 0.02 (a Q of 50), exponential over the knob, as in Phase 1 up to
+    // resonanceSatStart. Past it the saturation rises and the damping drops on, both with the square of the way there.
+    static void resonanceOf (float r, dsp::Svf& f)
+    {
+        const double s = r > resonanceSatStart ? ((double) r - resonanceSatStart) / (1.0 - resonanceSatStart) : 0.0;
+        f.k = (float) (2.0 * std::exp (-std::log (100.0) * r) - resonanceDampingDrop * s * s);
+        f.sat = (float) (resonanceSatTop * s * s);
+    }
+
     // The highest gain a 12 dB state-variable filter with this damping gives, low or high pass (a little over, never
     // under).
     static double svfPeak (float k)
@@ -609,8 +674,9 @@ private:
     // --- Modes -----------------------------------------------------------------------------------------------------
     // Play Mode or Env Mode moved: the Drone latch and the key plates let go (D1, D2), and the dry voice follows its
     // release while the spring rings on. A Play Mode change also lets go of every held note, since the slots change
-    // hands; an Env Mode change keeps the keys held, so choosing Drone with a key down latches it at once.
-    void modeChanged (bool allocationChanged)
+    // hands; an Env Mode change keeps the keys held, so choosing Drone with a key down latches it at once. Into or out
+    // of Drone the VCA changes hands between the envelope and the hold (L3) at the level it is at.
+    void modeChanged (bool allocationChanged, bool wasDrone)
     {
         if (allocationChanged)
             monoCount = 0;
@@ -621,7 +687,17 @@ private:
             if (s.held && (allocationChanged || s.owner == Owner::plate))
                 chordRelease (s);
         updateGate();
-        if (droneMode())
+        const bool isDrone = droneMode();
+        if (isDrone && ! wasDrone && envLevel > holdLevel)
+            holdLevel = envLevel, holdPeak = envPeak, holdStage = Stage::release; // the envelope's tail goes on in the hold
+        else if (wasDrone && ! isDrone && holdStage != Stage::idle)
+        {
+            // The hold's level goes on in the envelope, which releases it (or holds it, in AR with a key still down).
+            envLevel = holdLevel, envPeak = holdPeak;
+            envStage = holdStage == Stage::choke ? Stage::choke : envMode() == EnvMode::ar && gate ? Stage::hold : Stage::release;
+            holdLevel = 0.0f, holdStage = Stage::idle;
+        }
+        if (isDrone)
             armDrone();
     }
 
@@ -658,6 +734,8 @@ private:
     {
         if (envStage != Stage::idle)
             envStage = Stage::choke;
+        if (holdStage != Stage::idle)
+            holdStage = Stage::choke;
     }
 
     void updateGate()
@@ -710,15 +788,17 @@ private:
         lastNote = (float) key, haveNote = true;
         if (drone == DroneState::latched)
         {
-            // A new note moves the drone to its pitch: no new attack, the latch holds (D1).
+            // A new note moves the drone to its pitch; the latch holds the level (D1), and the envelope starts again to
+            // move F1 and the Character and Spread routes (L3).
             droneKey = key;
             pitchTarget = (float) key;
+            triggerEnv (velocity);
             triggerPerc (velocity, (float) key);
             return;
         }
         if (drone == DroneState::armed)
         {
-            latchDrone (key, velocity);
+            latchDrone (key, (float) key, velocity);
             return;
         }
         pitchTarget = (float) key;
@@ -740,25 +820,33 @@ private:
         drone = DroneState::armed;
         // Choosing Drone with a key held latches at once, at that key's pitch (D1).
         if (monoCount > 0)
-            latchDrone (monoKeys[monoCount - 1], envPeak > 0.2f ? (envPeak - 0.2f) / 0.8f : 1.0f);
+            latchDrone (monoKeys[monoCount - 1], (float) monoKeys[monoCount - 1], envPeak > 0.2f ? (envPeak - 0.2f) / 0.8f : 1.0f);
     }
 
-    void latchDrone (int key, float velocity)
+    // The latch: the hold opens the VCA to this note's level along the attack (from where it is, never lower than an
+    // attack in progress), and the envelope starts as for any note.
+    void latchDrone (int key, float pitch, float velocity)
     {
         drone = DroneState::latched;
         droneKey = key;
-        pitchTarget = lastNote = (float) key, haveNote = true;
+        pitchTarget = lastNote = pitch, haveNote = true;
+        const float peak = velocityGain (velocity);
+        holdPeak = holdStage == Stage::attack ? std::max (holdPeak, peak) : peak;
+        holdStage = Stage::attack;
         triggerEnv (velocity);
         triggerPerc (velocity, (float) key);
         gate = true;
         controlDue = true;
     }
 
-    // The latch lets go. A key still held keeps the voice up; otherwise it releases at Decay/Release. The spring rings.
+    // The latch lets go: the hold releases at Decay/Release (a key still held does not keep it up; the next note
+    // latches again). The spring rings.
     void releaseDroneLatch()
     {
         drone = DroneState::off;
         droneKey = -1;
+        if (holdStage == Stage::attack || holdStage == Stage::hold)
+            holdStage = Stage::release;
     }
 
     // --- Chord -------------------------------------------------------------------------------------------------------
@@ -889,14 +977,15 @@ private:
         chokeVoice();
         if (percStage != Stage::idle)
             percStage = Stage::choke;
-        pingDue = false;
+        pingDue = loopSeedDue = false;
         wetFading = true;
         controlDue = true;
     }
 
     bool voiceIdle() const
     {
-        return envStage == Stage::idle && percStage == Stage::idle && slotsSounding() == 0 && ! pingDue && ! wetFading;
+        return envStage == Stage::idle && holdStage == Stage::idle && percStage == Stage::idle && slotsSounding() == 0 && ! pingDue
+               && ! wetFading;
     }
 
     // --- The LFO -----------------------------------------------------------------------------------------------------
@@ -979,6 +1068,12 @@ private:
         }
         else
             quietTicks = 0;
+        // A loop that can run away (L2), the voice sounding and nothing in the tank: one tiny push starts it. One
+        // only, until the knobs move or the voice ends: where the loop cannot in fact run away, the push dies away.
+        if (voiceIdle())
+            loopSeeded = false;
+        else if (returnRuns && ! loopSeeded && tickPeak < 1.0e-6f && ! wetFading)
+            loopSeedDue = loopSeeded = true;
         tickBusy = false, tickPeak = 0.0f;
         if (dirty)
             recomputeCoefficients();
@@ -1062,16 +1157,24 @@ private:
             float spread = knob[ParamId::spread] + knob[ParamId::lfoToSpread] * lfo + knob[ParamId::envToSpread] * env;
             spread = spread < 0.0f ? 0.0f : spread > 1.0f ? 1.0f : spread;
             const float rootHz = 440.0f * dsp::exp2 ((pitchNow + pitchMod - 69.0f) / 12.0f);
-            for (int s = 0; s < slotCount; ++s)
+            if (spreadIsInterval ((int) knob[ParamId::model]))
             {
-                const float beat = ((float) s - 3.5f) / 3.5f * (spreadBeatCents / 1200.0f);
-                float octaves;
-                if (spread <= spreadBeatEnd)
-                    octaves = beat * (spread / spreadBeatEnd);
-                else
-                    octaves = beat + (ratioOctaves[m][s] - beat) * ((spread - spreadBeatEnd) / (1.0f - spreadBeatEnd));
-                setSlotHz (s, rootHz * dsp::exp2 (octaves));
+                // One interval between neighbours, 0 to an octave over the knob: slot s sits s intervals over the root.
+                const float step = spread * (spreadIntervalSemitones / 12.0f);
+                for (int s = 0; s < slotCount; ++s)
+                    setSlotHz (s, rootHz * dsp::exp2 ((float) s * step));
             }
+            else
+                for (int s = 0; s < slotCount; ++s)
+                {
+                    const float beat = ((float) s - 3.5f) / 3.5f * (spreadBeatCents / 1200.0f);
+                    float octaves;
+                    if (spread <= spreadBeatEnd)
+                        octaves = beat * (spread / spreadBeatEnd);
+                    else
+                        octaves = beat + (ratioOctaves[s] - beat) * ((spread - spreadBeatEnd) / (1.0f - spreadBeatEnd));
+                    setSlotHz (s, rootHz * dsp::exp2 (octaves));
+                }
             modInc = std::min (rootHz * metalModRatio / rate, 0.45f);
             oscNorm = modelTrim[m] / slotCount;
         }
@@ -1097,6 +1200,8 @@ private:
         const float o2 = knob[ParamId::f2Cutoff] * cutoffOctaves + track + knob[ParamId::lfoToF2] * lfoToF2Octaves * lfo;
         f1.set (dsp::prewarp (cutoffFrom (o1), rate), f1.k);
         f2.set (dsp::prewarp (cutoffFrom (o2), rate), f2.k);
+        f1.seed();
+        f2.seed();
         springWidthNow = knob[ParamId::springWidth];
     }
     float cutoffFrom (float octaves) const
@@ -1293,7 +1398,7 @@ private:
                         envLevel = envPeak;
                 }
                 if (envLevel >= envPeak) // reached; from above (a softer retrigger) it settles in hold or decays
-                    envStage = envMode() == EnvMode::ad ? Stage::decay : (gate ? Stage::hold : Stage::release);
+                    envStage = envMode() == EnvMode::ad || droneMode() ? Stage::decay : (gate ? Stage::hold : Stage::release);
                 break;
             case Stage::hold: envLevel += (envPeak - envLevel) * holdCoef; break;
             case Stage::decay:
@@ -1309,6 +1414,37 @@ private:
                 break;
         }
         return envLevel;
+    }
+
+    // The Drone hold's next level (L3): the envelope's attack, hold, release and choke, with no decay.
+    inline float holdNext()
+    {
+        switch (holdStage)
+        {
+            case Stage::idle: return 0.0f;
+            case Stage::attack:
+                if (holdLevel < holdPeak)
+                {
+                    holdLevel += (1.3f * holdPeak - holdLevel) * attackCoef;
+                    if (holdLevel > holdPeak)
+                        holdLevel = holdPeak;
+                }
+                if (holdLevel >= holdPeak)
+                    holdStage = Stage::hold;
+                break;
+            case Stage::hold: holdLevel += (holdPeak - holdLevel) * holdCoef; break;
+            case Stage::choke:
+                holdLevel -= chokeStep;
+                if (holdLevel <= 0.0f)
+                    holdLevel = 0.0f, holdStage = Stage::idle;
+                break;
+            default:
+                holdLevel *= releaseCoef;
+                if (holdLevel < 1.0e-5f)
+                    holdLevel = 0.0f, holdStage = Stage::idle;
+                break;
+        }
+        return holdLevel;
     }
 
     inline float percNext()
@@ -1337,10 +1473,11 @@ private:
     }
 
     // The percussion's sound before its envelope: a thump that falls to its pitch, blended (Perc Tone) toward a short
-    // noise transient.
+    // noise transient. The fall's start stays under 0.45 of the rate.
     inline float percSound()
     {
-        thumpPhase += thumpInc * (1.0f + 3.0f * thumpBend);
+        const float step = thumpInc * (1.0f + percFallDepth * thumpBend);
+        thumpPhase += step < 0.45f ? step : 0.45f;
         if (thumpPhase >= 1.0f)
             thumpPhase -= (float) (int) thumpPhase;
         thumpBend *= thumpBendCoef;
@@ -1376,17 +1513,21 @@ private:
         const Smoothed sOsc = smooth[smoothOsc], sPerc = smooth[smoothPerc], sDry = smooth[smoothDry], sWet = smooth[smoothWet],
                        sOut = smooth[smoothOut], sRet = smooth[smoothReturn];
         float peak = tickPeak;
+        const bool saturate1 = f1.sat > 0.0f, saturate2 = f2.sat > 0.0f;
+        const bool envOpensVca = ! droneMode(); // in Drone the hold alone opens it for the oscillators (L3)
         for (uint32_t i = 0; i < n; ++i)
         {
             const float k = (float) (intoTick + i + 1);
             const float oscLevel = sOsc.start + sOsc.step * k, percLevelKnob = sPerc.start + sPerc.step * k;
             const float dryGain = sDry.start + sDry.step * k, wetGain = sWet.start + sWet.step * k;
             const float out = sOut.start + sOut.step * k, returnGain = sRet.start + sRet.step * k;
-            // The shared VCA opens to the louder of the envelope and the percussion's gate (the plan's Perc-only rule).
-            // Each source is scaled ahead of the filters so that after the VCA it follows its own envelope: a Perc hit
-            // from silence sounds full with the oscillators shut, and over a ringing tail it neither lifts the tail
-            // nor cuts it.
-            const float amp = envNext();
+            // The shared VCA opens to the louder of the voice's level (the envelope, or in Drone the hold) and the
+            // percussion's gate (the plan's Perc-only rule). Each source is scaled ahead of the filters so that after
+            // the VCA it follows its own envelope: a Perc hit from silence sounds full with the oscillators shut, and
+            // over a ringing tail it neither lifts the tail nor cuts it.
+            const float env = envNext();
+            const float held = holdNext();
+            const float amp = envOpensVca && env > held ? env : held;
             const float pg = percNext();
             const float vca = amp > pg ? amp : pg;
             float x = returnSample;
@@ -1400,13 +1541,22 @@ private:
             // Mixer drive, then F1 into F2, then the VCA.
             x = drivePost * dsp::softClip (driveGain * x * (1.0f / mixHeadroom));
             float low, high;
-            f1.run (x, low, high);
-            f2.run (f1HighPass ? high : low, low, high);
+            if (saturate1)
+                f1.runSaturating (x, low, high);
+            else
+                f1.run (x, low, high);
+            const float into2 = f1HighPass ? high : low;
+            if (saturate2)
+                f2.runSaturating (into2, low, high);
+            else
+                f2.run (into2, low, high);
             const float dry = low * vca;
             // The spring: the dry signal in, a dispersive loop, two taps out; their mean returns to the mixer.
             float in = dry * springIn;
             if (pingDue)
                 in += 0.7f, pingDue = false;
+            if (loopSeedDue)
+                in += loopSeed, loopSeedDue = false;
             float tl, tr;
             springTick (in, tl, tr);
             float fade = 1.0f;
@@ -1424,7 +1574,7 @@ private:
                 }
             }
             const float mono = 0.5f * (tl + tr), side = 0.5f * (tl - tr) * springWidthNow;
-            returnSample = wetFading ? 0.0f : mono * returnGain;
+            returnSample = wetFading ? 0.0f : returnLimits ? limitReturn (mono * returnGain) : mono * returnGain;
             const float wet = wetGain * fade;
             const float d = dry * dryGain;
             left[i] = limit ((d + (mono + side) * wet) * out);
@@ -1434,6 +1584,18 @@ private:
             peak = a > peak ? a : peak;
         }
         tickPeak = peak;
+    }
+
+    // The return's limiter (L2), past returnOverStart: unity up to the knee, then a soft approach to the ceiling with
+    // no corner in the slope (returnKnee and returnCeiling once it is fully in). A loop over unity grows until it
+    // holds here, so a runaway tone stays at a set level.
+    float limitReturn (float x) const
+    {
+        const float a = std::fabs (x);
+        if (a <= returnKneeNow)
+            return x;
+        const float y = returnKneeNow + returnSpanNow * dsp::softClip ((a - returnKneeNow) * returnSpanInv);
+        return x < 0.0f ? -y : y;
     }
 
     // Unity up to the knee, then a soft clip to 1 with no corner in the slope.
