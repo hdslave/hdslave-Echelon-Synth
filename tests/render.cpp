@@ -1,0 +1,206 @@
+// Echelon's preview renders (../Plans/echelon-synth-plan.md, Phase 1): a folded stack, a Metal rhythm played from a
+// scripted note pattern with Perc-only hits, an eight-note chord and a spring-fed drone. Each is a fresh engine at
+// 48 kHz loaded with a factory preset as the plug-in loads one, then played by events at exact frames (as a host's
+// notes and automation arrive). The four are level-matched by measurement: each is scaled to the same gated loudness
+// (an RMS over 400 ms windows that leaves out silence, as in EBU R 128 without its K filter), as loud as the four
+// allow with every peak at or under -1 dBFS. Nothing here judges how they sound.
+//   render OUTDIR
+#include "engine.h"
+#include "presets.h"
+#include "wav.h"
+
+#include <algorithm>
+#include <functional>
+#include <string>
+
+using namespace echelon;
+
+namespace
+{
+constexpr double rate = 48000.0;
+
+struct Take
+{
+    std::string file, preset, what;
+    double seconds;
+    std::vector<std::pair<uint64_t, std::function<void (Engine&)>>> events;
+    std::vector<float> left, right;
+};
+
+uint64_t at (double seconds) { return (uint64_t) std::llround (seconds * rate); }
+
+void play (Take& t)
+{
+    Engine e;
+    e.prepare (rate, 128);
+    float values[paramCount];
+    presetValuesOf (*findPreset (t.preset.c_str()), values);
+    for (uint32_t i = 0; i < paramCount; ++i)
+        e.set (paramTable[i].id, values[i]);
+    e.recalled();
+    e.settle();
+    std::stable_sort (t.events.begin(), t.events.end(), [] (const auto& a, const auto& b) { return a.first < b.first; });
+    const uint64_t frames = at (t.seconds);
+    t.left.assign (frames, 0.0f), t.right.assign (frames, 0.0f);
+    size_t next = 0;
+    for (uint64_t f = 0; f < frames;)
+    {
+        while (next < t.events.size() && t.events[next].first <= f)
+            t.events[next++].second (e);
+        uint64_t end = std::min<uint64_t> (frames, f + 128);
+        if (next < t.events.size())
+            end = std::min (end, t.events[next].first);
+        e.render (t.left.data() + f, t.right.data() + f, (uint32_t) (end - f));
+        f = end;
+    }
+}
+
+// Automation: a parameter moved from a to b over [from, to] seconds, a step every 10 ms.
+void sweep (Take& t, uint32_t id, float a, float b, double from, double to)
+{
+    for (double s = from; s <= to + 1e-9; s += 0.01)
+    {
+        const float v = a + (b - a) * (float) ((s - from) / (to - from));
+        t.events.push_back ({ at (s), [id, v] (Engine& e) { e.set (id, v); } });
+    }
+}
+void note (Take& t, double on, double off, int key, float velocity)
+{
+    t.events.push_back ({ at (on), [key, velocity] (Engine& e) { e.noteOn (key, velocity); } });
+    t.events.push_back ({ at (off), [key] (Engine& e) { e.noteOff (key); } });
+}
+
+// Gated loudness: mean square over 400 ms windows (100 ms apart) of both channels, leaving out windows under -70 dB
+// and then those 10 dB under the mean of the rest.
+double gatedLoudnessDb (const Take& t)
+{
+    const size_t window = (size_t) (0.4 * rate), hop = (size_t) (0.1 * rate);
+    std::vector<double> ms;
+    for (size_t i = 0; i + window <= t.left.size(); i += hop)
+    {
+        double s = 0.0;
+        for (size_t k = i; k < i + window; ++k)
+            s += (double) t.left[k] * t.left[k] + (double) t.right[k] * t.right[k];
+        ms.push_back (s / (double) (2 * window));
+    }
+    auto mean = [&] (double floor) {
+        double s = 0.0;
+        int n = 0;
+        for (double m : ms)
+            if (m > floor)
+                s += m, ++n;
+        return n > 0 ? s / n : 0.0;
+    };
+    const double absolute = mean (1e-7);
+    return 10.0 * std::log10 (mean (absolute * 0.1) + 1e-20);
+}
+float peakOf (const Take& t)
+{
+    float p = 0.0f;
+    for (size_t i = 0; i < t.left.size(); ++i)
+        p = std::max (p, std::max (std::fabs (t.left[i]), std::fabs (t.right[i])));
+    return p;
+}
+} // namespace
+
+int main (int argc, char** argv)
+{
+    const std::string dir = argc > 1 ? argv[1] : "build/previews";
+    std::vector<Take> takes (4);
+
+    // 1. A folded stack: the Organ stack in Mono, a slow line in C minor; Character swept up and back down, then
+    //    Spread opened, so the folds bloom and the stack fans out into its harmonics.
+    {
+        Take& t = takes[0];
+        t.file = "01 Folded Stack", t.preset = "folded-stack", t.seconds = 20.0;
+        t.what = "Folded Stack preset, Mono Organ: a held line (C2 G2 Eb2 F2, 4 s each); Character 0.15 to 0.95 and back over 0-12 s, "
+                 "then Spread 0.42 to 0.85 over 12-16 s; last note released at 16 s";
+        const int line[4] = { 36, 43, 39, 41 };
+        for (int i = 0; i < 4; ++i)
+            note (t, 4.0 * i, 4.0 * i + 4.02, line[i], 0.8f); // overlapping by 20 ms: legato
+        sweep (t, ParamId::character, 0.15f, 0.95f, 0.0, 6.0);
+        sweep (t, ParamId::character, 0.95f, 0.35f, 6.0, 12.0);
+        sweep (t, ParamId::spread, 0.42f, 0.85f, 12.0, 16.0);
+    }
+    // 2. A Metal rhythm: sixteenths at 120 BPM from a scripted pattern, accents on the beat, the pitch walking; on
+    //    the off-beat eighths of bars 3 and 4, Perc-only hits (the percussion alone through the VCA).
+    {
+        Take& t = takes[1];
+        t.file = "02 Metal Rhythm", t.preset = "metal-rhythm", t.seconds = 10.0;
+        t.what = "Metal Rhythm preset (AD): 4 bars of sixteenths at 120 BPM from a 16-step pattern (rests, accents on beats, pitches around "
+                 "C2-C3); in bars 3-4 a Perc-only hit on every off-beat eighth; Character 0.3 to 0.7 over bars 1-4; then a 2 s tail";
+        const int pitch[16] = { 36, 0, 48, 36, 43, 0, 36, 46, 36, 0, 48, 39, 43, 36, 0, 51 };
+        const double step = 60.0 / 120.0 / 4.0;
+        for (int bar = 0; bar < 4; ++bar)
+            for (int s = 0; s < 16; ++s)
+            {
+                if (pitch[s] == 0)
+                    continue;
+                const double on = (bar * 16 + s) * step;
+                const float velocity = s % 4 == 0 ? 1.0f : 0.55f + 0.1f * (float) (s % 3);
+                note (t, on, on + step * 0.5, pitch[s] + (bar == 2 ? 5 : 0), velocity);
+            }
+        for (int bar = 2; bar < 4; ++bar)
+            for (int e = 0; e < 4; ++e)
+            {
+                const double when = (bar * 16 + e * 4 + 2) * step;
+                t.events.push_back ({ at (when), [] (Engine& en) { en.trigger (Gate::perc, 0.9f, 36.0f); } });
+            }
+        sweep (t, ParamId::character, 0.3f, 0.7f, 0.0, 8.0);
+    }
+    // 3. An eight-note chord: Reed Chord, a Cmaj9 voicing of eight notes held, then an Fmaj7#11 of eight, each
+    //    rolled in over 80 ms, held 5 s and released.
+    {
+        Take& t = takes[2];
+        t.file = "03 Eight-Note Chord", t.preset = "reed-chord", t.seconds = 15.0;
+        t.what = "Reed Chord preset (Chord, AR): eight notes C2 G2 C3 E3 G3 B3 D4 E4 rolled in over 80 ms, held to 5.5 s; then eight notes "
+                 "F2 C3 F3 A3 B3 E4 G4 A4 the same way at 6.5 s, held to 12 s; then the release and spring";
+        const int a[8] = { 36, 43, 48, 52, 55, 59, 62, 64 }, b[8] = { 41, 48, 53, 57, 59, 64, 67, 69 };
+        for (int i = 0; i < 8; ++i)
+        {
+            note (t, 0.01 * i, 5.5, a[i], 0.7f);
+            note (t, 6.5 + 0.01 * i, 12.0, b[i], 0.7f);
+        }
+    }
+    // 4. A spring-fed drone: Spring Drone, the latch taken by A1, retuned to D2 then F1, Spring Return raised, a
+    //    Spring Ping, then Release at 20 s and the spring rings out.
+    {
+        Take& t = takes[3];
+        t.file = "04 Spring-Fed Drone", t.preset = "spring-drone", t.seconds = 26.0;
+        t.what = "Spring Drone preset (Mono, Env Mode Drone): A1 latches at 0 s (key let go at 1 s), retuned to D2 at 7 s and F1 at 13 s; "
+                 "Spring Return 0.55 to 1.0 over 4-16 s; Spring Ping at 17.5 s; the latch released at 20 s; the spring rings out";
+        note (t, 0.0, 1.0, 33, 0.85f);
+        note (t, 7.0, 7.2, 38, 0.7f);
+        note (t, 13.0, 13.2, 29, 0.7f);
+        sweep (t, ParamId::springReturn, 0.55f, 1.0f, 4.0, 16.0);
+        t.events.push_back ({ at (17.5), [] (Engine& e) { e.springPing(); } });
+        t.events.push_back ({ at (20.0), [] (Engine& e) { e.droneRelease(); } });
+    }
+
+    for (auto& t : takes)
+        play (t);
+    // The loudest level all four reach with their peaks at -1 dBFS or under; -16 dB gated at most.
+    double target = -16.0;
+    for (const auto& t : takes)
+    {
+        const double headroom = -1.0 - 20.0 * std::log10 (peakOf (t) + 1e-20);
+        target = std::min (target, gatedLoudnessDb (t) + headroom);
+    }
+    std::printf ("target gated loudness %.1f dB (peaks at or under -1 dBFS)\n", target);
+    for (auto& t : takes)
+    {
+        const double before = gatedLoudnessDb (t), peakBefore = peakOf (t);
+        const float gain = (float) std::pow (10.0, (target - before) / 20.0);
+        for (size_t i = 0; i < t.left.size(); ++i)
+            t.left[i] *= gain, t.right[i] *= gain;
+        std::printf ("%s: as played %.1f dB gated, peak %.1f dBFS; gain %+.1f dB; now %.1f dB, peak %.1f dBFS\n", t.file.c_str(), before,
+                     20.0 * std::log10 (peakBefore + 1e-20), 20.0 * std::log10 (gain), gatedLoudnessDb (t), 20.0 * std::log10 (peakOf (t) + 1e-20));
+        std::printf ("  %s\n", t.what.c_str());
+        if (! writeWav ((dir + "/" + t.file + ".wav").c_str(), t.left, t.right, (int) rate))
+        {
+            std::printf ("could not write %s\n", t.file.c_str());
+            return 1;
+        }
+    }
+    return 0;
+}
