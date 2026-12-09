@@ -55,7 +55,7 @@ enum class Key : uint8_t { wheel = 0, push = 1, nudge = 2, mute = 3, erase = 4 }
 struct Edits
 {
     struct Edit { uint32_t id; float value; bool press; };
-    Edit list[4];
+    Edit list[4] {}; // zeroed: GCC 13 at -O3 otherwise warns that an inlined input may read it unset
     int count = 0;
     void set (uint32_t id, float v) { if (count < 4) list[count++] = { id, v, false }; }
     void press (uint32_t id) { if (count < 4) list[count++] = { id, 0.0f, true }; }

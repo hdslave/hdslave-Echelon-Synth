@@ -787,7 +787,8 @@ void testScreen (const std::string& folder)
     check (peakOf (L) > 0.01f, "the audition sounds (%g)", peakOf (L));
     block (48000);
     // ENV: AR to Drone latches the drone at once (D1), which every page shows; Shift+Push lets it go.
-    check (in (MELODEE_SCREEN_WHEEL, 2) && ! in (MELODEE_SCREEN_WHEEL, 1), "the wheel to ENV, stopping there");
+    check (in (MELODEE_SCREEN_WHEEL, 2) && in (MELODEE_SCREEN_WHEEL, 1) && ! in (MELODEE_SCREEN_WHEEL, 1) && in (MELODEE_SCREEN_WHEEL, -1),
+           "the wheel to ENV, on to PING (stopping there) and back");
     check (in (MELODEE_SCREEN_PUSH), "Push on ENV");
     check (a.value ("Env Mode") == 2.0, "Env Mode Drone (%g)", a.value ("Env Mode"));
     paint(); // drawn before the block that latches it
@@ -814,6 +815,23 @@ void testScreen (const std::string& folder)
     block (9600);
     check (peakOf (L) > 1e-3f, "the spring rings (%g)", peakOf (L));
     block (48000 * 2);
+    // So does Push on PING, past ENV: the way in where the host keeps Shift+Push for Back (hdslaveOS).
+    block (48000 * 2);
+    check (peakOf (L) < 1e-3f, "the ring has died away (%g)", peakOf (L));
+    check (in (MELODEE_SCREEN_WHEEL, 1), "the wheel on to PING");
+    expect ({ id::spread, id::character, id::f1Cutoff }, "PLAY on PING");
+    partialIsWhole ("PLAY on PING");
+    shot ("play-ping");
+    {
+        const double chipsBefore[3] = { a.value ("Model"), a.value ("Play Mode"), a.value ("Env Mode") };
+        check (in (MELODEE_SCREEN_PUSH), "Push on PING");
+        block (9600);
+        check (peakOf (L) > 1e-3f, "the spring rings again (%g)", peakOf (L));
+        check (a.value ("Model") == chipsBefore[0] && a.value ("Play Mode") == chipsBefore[1] && a.value ("Env Mode") == chipsBefore[2],
+               "and no chip moves (%g %g %g)", a.value ("Model"), a.value ("Play Mode"), a.value ("Env Mode"));
+    }
+    block (48000 * 2);
+    check (in (MELODEE_SCREEN_WHEEL, -1), "back to ENV");
     set ({ { id::envMode, 1.0 }, { id::model, 0.0 } });
 
     // STEPS: pick step 3, audition it; copy it, paste it to step 5, undo.
@@ -854,6 +872,77 @@ void testScreen (const std::string& folder)
     }
     partialIsWhole ("STEPS after the menu");
     shot ("steps-pasted");
+
+    // The way in without Shift+Push (hdslaveOS keeps it for Back): one detent past step 8 is the MENU stop. Its Copy
+    // and Paste arm the next Push on a step (the stop reads CANCEL meanwhile); Undo and Close act at once.
+    {
+        auto stepIs = [&] (int step, double pitch, double gate, double velocity) {
+            char name[3][32];
+            std::snprintf (name[0], 32, "Step %d Pitch", step), std::snprintf (name[1], 32, "Step %d Gate Type", step);
+            std::snprintf (name[2], 32, "Step %d Velocity", step);
+            return a.value (name[0]) == pitch && a.value (name[1]) == gate && std::fabs (a.value (name[2]) - velocity) < 1e-6;
+        };
+        auto stepKnobs = [&] (int step) { const uint32_t s = (uint32_t) (step - 1) * 3; return std::vector<uint32_t> { id::step1Pitch + s, id::step1Gate + s, id::step1Gate + s + 1 }; };
+        auto silent = [&] (const char* what) { block (4800); check (peakOf (L) < 1e-4f, "%s plays nothing (%g)", what, peakOf (L)); };
+        auto sounds = [&] (const char* what) { block (4800); check (peakOf (L) > 0.01f, "%s sounds (%g)", what, peakOf (L)); block (48000); };
+        const double voice = 100.0 / 127.0;
+        set ({ { id::step1Pitch + 3, -7.0 }, { id::step1Gate + 3, 3.0 }, { id::step1Gate + 4, 0.25 } }); // step 2, Both
+        block (48000);
+        check (in (MELODEE_SCREEN_WHEEL, 3) && in (MELODEE_SCREEN_WHEEL, 1), "the wheel from step 5 to 8, then past it");
+        check (! in (MELODEE_SCREEN_WHEEL, 1), "and it stops on MENU");
+        expect (stepKnobs (8), "on the stop, K1-K3 stay on step 8");
+        partialIsWhole ("STEPS on the stop");
+        shot ("steps-stop");
+        check (in (MELODEE_SCREEN_WHEEL, -1), "one back is step 8");
+        expect (stepKnobs (8), "step 8");
+        check (in (MELODEE_SCREEN_WHEEL, 1) && in (MELODEE_SCREEN_WHEEL, -3), "the stop again, and three back");
+        expect (stepKnobs (6), "three back from the stop, step 6");
+        // Copy step 2: Push opens the menu on Paste (a copy is held), Copy arms it, the cursor comes back on step 8.
+        check (in (MELODEE_SCREEN_WHEEL, 3), "the stop from step 6");
+        check (in (MELODEE_SCREEN_PUSH) && in (MELODEE_SCREEN_WHEEL, -1) && ! in (MELODEE_SCREEN_WHEEL, -1), "Push opens the menu; the wheel up to Copy, the top");
+        shot ("steps-stop-menu");
+        check (in (MELODEE_SCREEN_PUSH), "Copy a Step arms the next Push");
+        expect (stepKnobs (8), "armed, the cursor on step 8");
+        partialIsWhole ("STEPS armed to copy");
+        shot ("steps-armed-copy");
+        check (in (MELODEE_SCREEN_WHEEL, -6) && in (MELODEE_SCREEN_PUSH), "the wheel to step 2, Push copies it");
+        silent ("copying");
+        check (stepIs (2, -7.0, 3.0, 0.25) && stepIs (6, 9.0, 1.0, voice), "and changes no step");
+        check (in (MELODEE_SCREEN_PUSH), "the next Push on step 2");
+        sounds ("auditions again: step 2");
+        // Paste onto step 6, then undo it.
+        check (in (MELODEE_SCREEN_WHEEL, 7) && in (MELODEE_SCREEN_PUSH) && in (MELODEE_SCREEN_PUSH), "the stop, its menu on Paste, Paste to a Step");
+        check (in (MELODEE_SCREEN_WHEEL, -2) && in (MELODEE_SCREEN_PUSH), "the wheel to step 6, Push pastes");
+        silent ("pasting");
+        check (stepIs (6, -7.0, 3.0, 0.25), "step 6 is step 2 (%g %g %g)", a.value ("Step 6 Pitch"), a.value ("Step 6 Gate Type"), a.value ("Step 6 Velocity"));
+        partialIsWhole ("STEPS pasted");
+        check (in (MELODEE_SCREEN_PUSH), "the next Push on step 6");
+        sounds ("auditions again: step 6");
+        check (stepIs (6, -7.0, 3.0, 0.25), "and pastes nothing more");
+        check (in (MELODEE_SCREEN_WHEEL, 3) && in (MELODEE_SCREEN_PUSH) && in (MELODEE_SCREEN_WHEEL, 1) && in (MELODEE_SCREEN_PUSH), "the stop, Undo Paste");
+        check (stepIs (6, 9.0, 1.0, voice), "step 6 as it was (%g %g %g)", a.value ("Step 6 Pitch"), a.value ("Step 6 Gate Type"), a.value ("Step 6 Velocity"));
+        // Nothing to undo now: that row stays open and does nothing; Close shuts the menu.
+        check (in (MELODEE_SCREEN_PUSH) && in (MELODEE_SCREEN_WHEEL, 1) && ! in (MELODEE_SCREEN_PUSH), "Undo with nothing to undo does nothing");
+        check (in (MELODEE_SCREEN_WHEEL, 1) && in (MELODEE_SCREEN_PUSH), "Close");
+        check (stepIs (6, 9.0, 1.0, voice), "and step 6 stays");
+        // CANCEL: armed to paste, the stop lets go of it; the next Push on step 8 auditions and pastes nothing.
+        check (in (MELODEE_SCREEN_PUSH) && in (MELODEE_SCREEN_PUSH), "the menu again, Paste to a Step");
+        check (in (MELODEE_SCREEN_WHEEL, 1), "the wheel onto the stop, now CANCEL");
+        partialIsWhole ("STEPS on CANCEL");
+        shot ("steps-cancel");
+        check (in (MELODEE_SCREEN_PUSH), "Push on CANCEL");
+        check (in (MELODEE_SCREEN_WHEEL, -1) && in (MELODEE_SCREEN_PUSH), "step 8, Push");
+        sounds ("not armed: step 8");
+        check (stepIs (8, 12.0, 1.0, voice), "step 8 as it was");
+        // Another page lets go of it too.
+        check (in (MELODEE_SCREEN_WHEEL, 1) && in (MELODEE_SCREEN_PUSH) && in (MELODEE_SCREEN_PUSH), "armed to paste again");
+        check (in (MELODEE_SCREEN_STEP, 1) && in (MELODEE_SCREEN_STEP, -1), "Plus to KEYS and Minus back");
+        expect (stepKnobs (8), "back on STEPS, step 8");
+        check (in (MELODEE_SCREEN_PUSH), "Push on step 8");
+        sounds ("not armed after a page: step 8");
+        check (stepIs (8, 12.0, 1.0, voice), "step 8 still as it was");
+        partialIsWhole ("STEPS after the stop");
+    }
 
     // KEYS: Push latches key 1, which switches Play Mode to Chord and tells the host; Shift+Push clears.
     check (in (MELODEE_SCREEN_STEP, 1), "Plus to KEYS");

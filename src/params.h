@@ -12,7 +12,7 @@
 #include <strings.h>
 
 #ifndef ECHELON_VERSION
-#define ECHELON_VERSION "0.4.0"
+#define ECHELON_VERSION "0.4.1"
 #endif
 
 namespace echelon

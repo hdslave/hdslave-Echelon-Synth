@@ -5,6 +5,10 @@
 //       Play Mode, Env Mode) and auditions; Shift+Push releases a held Drone, otherwise pings the spring. STEPS:
 //       Shift+Push opens Copy / Paste / Undo, or releases Drone while it is held. KEYS: Shift+Push clears every key,
 //       or releases Drone while it is held. The section pages' Shift+Push releases a held Drone too.
+//       hdslaveOS keeps Shift+Push for Back, so each also has a way in without it (0.4.1, the owner's choice of
+//       2026-12-09): ERASE releases a held Drone and clears KEYS; PLAY's wheel goes on past ENV to a PING chip; STEPS'
+//       wheel goes one detent past step 8 to a MENU stop, whose menu arms the next Push on a step to copy it or paste
+//       onto it (the stop reads CANCEL meanwhile), or undoes a paste.
 //   D5  the strands move while the song plays (or a sequence previews or runs on its own clock) and for 4 s after an
 //       input, a pot move or a note; otherwise they stand still and nothing is drawn again (the glue's busy rule).
 //   D6  the strands' bends follow the folder (src/ui/strands.h).
@@ -627,6 +631,7 @@ public:
     {
         clipboard.loaded();
         menuOpen = editing = false;
+        onStop = menuFromStop = false, pickMode = pickNone;
     }
     int currentPage() const { return page; }
     // The host lets the page take ERASE (hdslaveOS's keys()); the hints then name it. Set before the first paint.
@@ -654,6 +659,7 @@ public:
             if (next == page)
                 return false;
             page = next, row = 0; // the section pages have different row counts
+            onStop = menuFromStop = false, pickMode = pickNone;
             return true;
         }
         // ERASE, where the host hands it over (hdslaveOS keeps Shift+Push for Back): D3's two removals.
@@ -674,7 +680,7 @@ public:
         if (key == Key::push && shift && state.drone.load (std::memory_order_relaxed))
         {
             out.press (pressBase + Press::droneRelease);
-            menuOpen = false;
+            menuOpen = menuFromStop = false;
             return true;
         }
         switch (page)
@@ -732,7 +738,8 @@ public:
         anim = animating;
         const bool rested = animating != lastAnimating; // the modulated marks come and go with the animation
         const bool selection = pageMoved || rested || chip != lastChip || picked != lastPicked || plate != lastPlate || row != lastRow
-                               || editing != lastEditing || menuOpen != lastMenu || menuRow != lastMenuRow;
+                               || editing != lastEditing || menuOpen != lastMenu || menuRow != lastMenuRow || onStop != lastOnStop
+                               || pickMode != lastPickMode;
         // Surge (a note) and Ping run 400 and 600 ms, only while the page animates.
         float surge = -1.0f, ping = -1.0f;
         if (surging && animating && h.nowMs >= surgeAt && h.nowMs - surgeAt < 400)
@@ -789,7 +796,7 @@ public:
         if (selection || parameters || pots || audio || h.shift != lastHost.shift || h.accent != lastHost.accent)
             drew |= picture.region<320, 42> (pixels, stride, whole, 0, 176, [&] (Raster& r) { dock (r, h); });
         lastPage = page, lastChip = chip, lastPicked = picked, lastPlate = plate, lastRow = row, lastEditing = editing;
-        lastMenu = menuOpen, lastMenuRow = menuRow, lastGlint = glint, lastDrone = drone, lastFrame = frameNo, lastAnimating = animating;
+        lastMenu = menuOpen, lastMenuRow = menuRow, lastOnStop = onStop, lastPickMode = pickMode, lastGlint = glint, lastDrone = drone, lastFrame = frameNo, lastAnimating = animating;
         lastHost = h;
         return drew;
     }
@@ -804,8 +811,12 @@ private:
     Host lastHost {};
     int page = play, chip = 0, picked = 0, plate = 0, row = 0, menuRow = 0;
     bool editing = false, menuOpen = false, droneHeld = false, anim = false, lastAnimating = false, eraseKey = false;
-    int lastPage = -1, lastChip = 0, lastPicked = 0, lastPlate = 0, lastRow = 0, lastMenuRow = 0, lastGlint = -1;
-    bool lastEditing = false, lastMenu = false, lastDrone = false;
+    // STEPS' stop past step 8: the cursor on it, the menu opened from it, what the next Push on a step does.
+    enum Pick : int { pickNone, pickCopy, pickPaste };
+    bool onStop = false, menuFromStop = false;
+    int pickMode = pickNone;
+    int lastPage = -1, lastChip = 0, lastPicked = 0, lastPlate = 0, lastRow = 0, lastMenuRow = 0, lastGlint = -1, lastPickMode = 0;
+    bool lastEditing = false, lastMenu = false, lastDrone = false, lastOnStop = false;
     uint32_t lastFrame = 0, seenTriggers = 0;
     uint64_t animMs = 0, lastNow = 0, surgeAt = 0, pingAt = 0;
     bool surging = false, pinging = false, pingDue = false;
@@ -859,7 +870,7 @@ private:
         using hdui::Key;
         if (key == Key::wheel)
         {
-            const int next = std::clamp (chip + amount, 0, 2);
+            const int next = std::clamp (chip + amount, 0, 3); // MDL, MOD, ENV, then PING
             if (next == chip)
                 return false;
             chip = next;
@@ -867,7 +878,7 @@ private:
         }
         if (key != Key::push)
             return false;
-        if (shift) // no Drone held (input() took that): Ping
+        if (shift || chip == 3) // no Drone held (input() took that): Ping
         {
             out.press (pressBase + Press::ping);
             return true;
@@ -897,7 +908,18 @@ private:
                 return false;
             auto value = [this] (uint32_t id) { return live (id); };
             StepEdits e;
-            if (menuRow == 0)
+            if (menuFromStop)
+            {
+                // The stop's menu: Copy and Paste arm the next Push on a step (the cursor is past step 8, so the step
+                // comes after); Undo and Close act at once. A row with nothing to do stays open.
+                if ((menuRow == 1 && ! clipboard.hasCopy()) || (menuRow == 2 && ! clipboard.canUndo()))
+                    return false;
+                if (menuRow == 0 || menuRow == 1)
+                    pickMode = menuRow == 0 ? pickCopy : pickPaste, onStop = false;
+                else if (menuRow == 2)
+                    e = clipboard.undo();
+            }
+            else if (menuRow == 0)
                 clipboard.copy (picked, value);
             else if (menuRow == 1)
                 e = clipboard.paste (picked, value);
@@ -905,11 +927,24 @@ private:
                 e = clipboard.undo();
             for (int i = 0; i < e.count; ++i)
                 out.set (e.edit[i].id, e.edit[i].value);
-            menuOpen = false;
+            menuOpen = menuFromStop = false;
             return true;
         }
         if (key == Key::wheel)
         {
+            // One detent past step 8 is the stop; back from it lands on step 8 (and further back, on the steps).
+            if (onStop)
+            {
+                if (amount >= 0)
+                    return false;
+                onStop = false, picked = std::clamp (8 + amount, 0, 7);
+                return true;
+            }
+            if (picked + amount > 7)
+            {
+                picked = 7, onStop = true;
+                return true;
+            }
             const int next = std::clamp (picked + amount, 0, 7);
             if (next == picked)
                 return false;
@@ -920,8 +955,31 @@ private:
             return false;
         if (shift)
         {
-            menuOpen = true;
+            onStop = false, pickMode = pickNone;
+            menuOpen = true, menuFromStop = false;
             menuRow = clipboard.hasCopy() ? 1 : 0;
+            return true;
+        }
+        if (onStop)
+        {
+            if (pickMode != pickNone) // the stop reads CANCEL
+                pickMode = pickNone;
+            else
+                menuOpen = menuFromStop = true, menuRow = clipboard.hasCopy() ? 1 : 0;
+            return true;
+        }
+        if (pickMode != pickNone)
+        {
+            auto value = [this] (uint32_t id) { return live (id); };
+            if (pickMode == pickCopy)
+                clipboard.copy (picked, value);
+            else
+            {
+                const StepEdits e = clipboard.paste (picked, value);
+                for (int i = 0; i < e.count; ++i)
+                    out.set (e.edit[i].id, e.edit[i].value);
+            }
+            pickMode = pickNone;
             return true;
         }
         out.press (pressBase + Press::audition + (uint32_t) picked);
@@ -1055,8 +1113,8 @@ private:
                                  envModeChoices[std::clamp ((int) val (ParamId::envMode), 0, 2)] };
         for (int k = 0; k < 3; ++k)
         {
-            const int x = 4 + k * 105;
-            chamfered (r, x, 1, 101, 16, 5, carbonUp, k == chip ? 0 : rule);
+            const int x = 4 + k * 89, w = 86;
+            chamfered (r, x, 1, w, 16, 5, carbonUp, k == chip ? 0 : rule);
             r.text (x + 5, 3, tags[k], k == chip ? volt : muted, 6);
             char s[16];
             std::snprintf (s, sizeof (s), "%s", names[k]);
@@ -1064,10 +1122,15 @@ private:
                 *c = (char) std::toupper ((unsigned char) *c);
             textBold (r, x + 28, 3, s, white, 6);
             if (k == chip)
-                brackets (r, x - 1, 0, 103, 18, white);
+                brackets (r, x - 1, 0, w + 2, 18, white);
             if (k == 2 && shown.drone)
-                r.box (x + 92, 5, 4, 8, crimson);
+                r.box (x + w - 9, 5, 4, 8, crimson);
         }
+        const int px = 4 + 3 * 89, pw = 316 - px; // PING: Push sends a pulse through the tank
+        chamfered (r, px, 1, pw, 16, 5, carbonUp, chip == 3 ? 0 : rule);
+        textBold (r, px + (pw - textWidth ("PING", 6)) / 2, 3, "PING", chip == 3 ? white : crimson, 6);
+        if (chip == 3)
+            brackets (r, px - 1, 0, pw + 2, 18, white);
     }
 
     void chamber (const Raster& r, const Host& h, bool animating, uint32_t frameNo, float surge, float ping) const
@@ -1158,17 +1221,30 @@ private:
         slanted (r, 4, 2, 64, 14, white);
         std::snprintf (s, sizeof (s), "EDIT %d", picked + 1);
         textBold (r, 18, 3, s, text, 6);
-        char note[16];
-        noteName (stepNote (picked), note, sizeof (note));
-        std::snprintf (s, sizeof (s), "%s  %+.1f", note, (double) val (ParamId::stepPitch (picked)));
-        textBold (r, 88, 3, s, white, 6);
-        const int gate = (int) val (ParamId::stepGate (picked));
-        gateGlyph (r, 166, 9, gate, gate == 0 ? muted : gate == 2 ? crimson : white);
-        r.text (176, 3, gateChoices[std::clamp (gate, 0, 3)], mercuryDim, 6);
-        std::snprintf (s, sizeof (s), "LEN %d", stepLength());
-        textRight (r, r.w - 6, 3, s, mercury, 6);
-        if (clipboard.hasCopy())
-            r.text (226, 3, "COPY", uv, 6);
+        if (pickMode != pickNone) // what the next Push on a step does
+            textBold (r, 88, 3, pickMode == pickCopy ? "PUSH A STEP TO COPY" : "PUSH A STEP TO PASTE", volt, 6);
+        else
+        {
+            char note[16];
+            noteName (stepNote (picked), note, sizeof (note));
+            std::snprintf (s, sizeof (s), "%s  %+.1f", note, (double) val (ParamId::stepPitch (picked)));
+            textBold (r, 88, 3, s, white, 6);
+            const int gate = (int) val (ParamId::stepGate (picked));
+            gateGlyph (r, 166, 9, gate, gate == 0 ? muted : gate == 2 ? crimson : white);
+            r.text (176, 3, gateChoices[std::clamp (gate, 0, 3)], mercuryDim, 6);
+            std::snprintf (s, sizeof (s), "LEN %d", stepLength());
+            textRight (r, 250, 3, s, mercury, 6);
+        }
+        // The stop past step 8: MENU (an Ultraviolet pip while a step is copied), CANCEL while a Push is armed.
+        const int tx = 258, tw = 58;
+        const char* label = pickMode != pickNone ? "CANCEL" : "MENU";
+        chamfered (r, tx, 1, tw, 16, 5, carbonUp, onStop ? 0 : rule);
+        textBold (r, tx + (tw - textWidth (label, 6)) / 2 - (pickMode == pickNone && clipboard.hasCopy() ? 3 : 0), 3, label,
+                  onStop ? white : mercury, 6);
+        if (pickMode == pickNone && clipboard.hasCopy())
+            r.box (tx + tw - 9, 5, 4, 8, uv);
+        if (onStop)
+            brackets (r, tx - 1, 0, tw + 2, 18, white);
     }
 
     void stepColumns (const Raster& r) const
@@ -1210,8 +1286,8 @@ private:
             r.box (x + 4, 126, w - 8, 1, rule);
             for (int j = 0; j < vel; j += 2)
                 r.box (mid - 7, 125 - j, 15, 1, active ? mercuryDim : muted);
-            if (s == picked)
-                brackets (r, x - 1, 0, w + 2, r.h - 1, white, 6);
+            if (s == picked) // dim while the cursor is on the stop, Acid Volt while a Push is armed
+                brackets (r, x - 1, 0, w + 2, r.h - 1, onStop ? muted : pickMode != pickNone ? volt : white, 6);
         }
         if (menuOpen)
             menu (r);
@@ -1224,11 +1300,16 @@ private:
         r.box (x, y, w, h, carbonUp);
         r.frame (x, y, w, h, hair);
         char t[24];
-        std::snprintf (t, sizeof (t), "STEP %d", picked + 1);
+        if (menuFromStop)
+            std::snprintf (t, sizeof (t), "STEPS");
+        else
+            std::snprintf (t, sizeof (t), "STEP %d", picked + 1);
         r.text (x + 8, y + 4, t, muted, 6);
         char items[4][32];
-        std::snprintf (items[0], 32, "Copy Step %d", picked + 1);
-        std::snprintf (items[1], 32, "Paste to Step %d", picked + 1);
+        if (menuFromStop) // the step is pushed after
+            std::snprintf (items[0], 32, "Copy a Step"), std::snprintf (items[1], 32, "Paste to a Step");
+        else
+            std::snprintf (items[0], 32, "Copy Step %d", picked + 1), std::snprintf (items[1], 32, "Paste to Step %d", picked + 1);
         std::snprintf (items[2], 32, clipboard.canUndo() ? "Undo Paste (%d)" : "Undo Paste", clipboard.undoTarget() + 1);
         std::snprintf (items[3], 32, "Close");
         const bool enabled[4] = { true, clipboard.hasCopy(), clipboard.canUndo(), true };

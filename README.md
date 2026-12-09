@@ -1,7 +1,8 @@
 # hdslave Echelon
 
-> **Work in progress: Phase 3's two pages are built.** 0.4.0 adds the MPC Sample's page and the SP-16's to 0.3.0's
-> engine (all eight models, the eight-step sequencer, the four lineage changes); the sound is 0.3.0's to the bit. No
+> **Work in progress: Phase 3's two pages are built.** 0.4.0 added the MPC Sample's page and the SP-16's to 0.3.0's
+> engine (all eight models, the eight-step sequencer, the four lineage changes); 0.4.1 gives the MPC page a way to
+> Copy, Paste, Undo and Ping without Shift+Push. The sound is 0.3.0's to the bit. No
 > desktop build yet. **Not yet run on the MPC Sample or the SP-16 hardware** (the pages were checked in hdslaveOS's
 > CLAP host and in a DriftOS preview), and not yet judged by ear.
 
@@ -9,7 +10,7 @@
 desktops).** It is modelled on the signal flow of Eowave's Quadrantid Swarm: eight oscillators of one model played
 as a stack (Mono) or as eight notes (Chord), a percussion voice, two filters, one VCA, a Drone latch, and a spring
 reverb whose return feeds back into the mixer. Hosts list it as **hdslave Echelon** (id `com.hdslave.echelon`,
-version 0.4.0). The hardware's name appears only in this README; the plug-in's names, presets and texts are its own.
+version 0.4.1). The hardware's name appears only in this README; the plug-in's names, presets and texts are its own.
 Echelon is not made or endorsed by Eowave and contains none of its code or artwork.
 
 The full list of synths and drum machines is [hdslave Synths & Drum Machines](https://github.com/hdslave/hdslave-Synths-and-Drum-Machines).
@@ -163,7 +164,7 @@ tone's odd harmonics
 are weaker (third −20 dB against −13, fifth −42 against −29); and the stack under it must be quiet (Osc Level 0.15)
 for the tone to stay put, or it pulls the tone toward the stack's harmonics.
 
-## The pages (0.4.0)
+## The pages (0.4.0, 0.4.1)
 
 Both pages share one look: obsidian black, Acid Volt for what plays now, Ultraviolet for what is stored, crimson for
 what is held or struck, text in Departure Mono, and the eight strands of the chamber in eight hues (a strand a slot,
@@ -179,8 +180,8 @@ FILTER, ENV, MOD, SPRING and SEQ (while a value is being edited they step it by 
 
 | Page | Wheel | Push | Shift+Push (where the host passes it) | K1–K3 |
 |---|---|---|---|---|
-| PLAY | picks a chip: Model, Play Mode, Env | the chip's next choice, auditioned | lets go of a held Drone, else Ping | Spread, Character, F1 Cutoff |
-| STEPS | picks a step | auditions it as the sequencer plays it | opens Copy / Paste / Undo | the step's Pitch, Gate, Velocity |
+| PLAY | picks a chip: Model, Play Mode, Env, then PING | the chip's next choice, auditioned; on PING, Ping | lets go of a held Drone, else Ping | Spread, Character, F1 Cutoff |
+| STEPS | picks a step; one detent past step 8, the MENU stop | auditions the step as the sequencer plays it; on MENU, opens its menu | opens Copy / Paste / Undo for the step picked | the step's Pitch, Gate, Velocity (step 8's on MENU) |
 | KEYS | picks a key plate | latches it or lets go | lets go of a held Drone, else clears the keys | the plate's pitch (its step's), Character, F1 Cutoff |
 | VOICE to SEQ | picks a row | edits it (the wheel turns it; Push again ends), or acts on a button row: Ping Tank on SPRING, Preview and Reset on SEQ | lets go of a held Drone | the row and the two under it |
 
@@ -194,8 +195,16 @@ FILTER, ENV, MOD, SPRING and SEQ (while a value is being edited they step it by 
 - **hdslaveOS 0.11 keeps Shift+Push for Back** (unless the device's stock controls are set). There the printed
   **ERASE** key does decision D3's two removals: it lets go of a held Drone on any page, and clears the keys on KEYS.
   Echelon takes ERASE through `melodee.screen-host/2` only while there is something to remove, so ERASE lights then
-  and keeps its own job otherwise. The hints name ERASE on hdslaveOS 0.11 and Shift+Push on older hosts. Ping stays on
-  SPRING's button row. STEPS' Copy / Paste / Undo has no other way in yet on hdslaveOS 0.11.
+  and keeps its own job otherwise. The hints name ERASE on hdslaveOS 0.11 and Shift+Push on older hosts. PLAY's
+  wheel goes on past ENV to a **PING** chip, and Ping stays on SPRING's button row too (0.4.1).
+- **STEPS' MENU stop** (0.4.1, the way to Copy / Paste / Undo without Shift+Push): turning past step 8 always passes
+  step 8, so the step comes after the choice. MENU's menu offers **Copy a Step**, **Paste to a Step**, **Undo Paste**
+  and **Close**. Copy or Paste arms the next Push on a step: the header says *Push a step to copy* (or *to paste*),
+  the cursor's brackets turn Acid Volt, the cursor comes back on step 8 and the stop reads **CANCEL**. Turn to the
+  step and Push: it is copied, or pasted onto, once, without an audition; the next Push auditions again. CANCEL, another
+  page or a preset loaded lets go of an armed Push. An Ultraviolet pip on MENU says a step is copied. Undo Paste puts
+  the last pasted step back, as long as nothing else changed it since. Rows with nothing to do stay dim and do
+  nothing.
 
 ### SP-16 (org.sixteen.screen/2, and /1 for older hosts; 780 × 285)
 
@@ -390,7 +399,7 @@ modes (12.7 % at most).
 
 | PLAY moving (Sequence, the song playing) | PLAY, K1 turning | PLAY at rest | STEPS playing | KEYS, K1 turning | FILTER, a value edited | a whole repaint |
 |---|---|---|---|---|---|---|
-| 783,782 | 853,727 | 1,691 | 144,367 | 498,754 | 436,714 | 820,965 |
+| 785,002 | 860,901 | 1,704 | 146,398 | 503,725 | 438,925 | 829,689 |
 
 SP-16 (`tools/bench-sp16.sh`, guest instructions under qemu-arm as a Cortex-A9, a frame every 33 ms, DriftOS's
 fastest: 32.9 M cycles of the 996 MHz A9 between frames; average / largest):
@@ -442,7 +451,10 @@ devices, only while playing or for 4 seconds after an input: the pages above dra
   tail), the rest after 4 s with nothing drawn or asked for, each input's values told to the host (on the SP-16 inside
   their gestures, the XY drag in one pair, a drag longer than the queue's room still in order, a refused report waiting
   in order), the state marked changed once an edit is complete (a key plate's Play Mode too), the Drone held through an
-  audition, Ping's pulse after a rest, ERASE through both hosts' keys(), a later SP-16 surface version.
+  audition, Ping's pulse after a rest, ERASE through both hosts' keys(), a later SP-16 surface version. The MPC
+  page's ways in without Shift+Push (0.4.1): PING past ENV rings the spring and moves no chip; the MENU stop (where
+  the wheel stops and turns back, K1–K3 on step 8), Copy and Paste armed for one Push and silent, the next Push an
+  audition again, Undo Paste, an empty Undo that does nothing, CANCEL and another page letting go of an armed Push.
 - `tests/fingerprint.cpp`: 107 scenarios hashed to the bit against `tests/fingerprint.txt`; each block-size twin must
   match its 128-frame scenario. 0.3.0 added 43 (the five presets, the sequencer on the host's clock with Stop and a
   jump, the song straight through, Free, a late wrap at 44.1 kHz, jitter, eight random patches over all 72
