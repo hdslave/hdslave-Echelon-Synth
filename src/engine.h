@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 
@@ -2206,7 +2207,8 @@ private:
     // next (foldCarry), and the corners passed in the two steps after it are added here to this segment's last steps,
     // from the phase as the next segment will move it. A block of any size therefore gives the same output.
     // Four (ARMv7 only), where the FPSCR rounds as NEON does: the corners smoothed four at a time (smoothFour for
-    // Organ, rampFour for Drone and Strings) and the steps' waves worked out four at a time (waveFour).
+    // Organ, rampFour for Drone and Strings) and the steps' waves worked out four at a time (waveFour for Organ; asm in
+    // foldLoop for Strings and Drone).
 #if ECHELON_NEON32
     // Where the FPSCR rounds as NEON does (the plug-in sets flush-to-zero for each block), the steps go four at a time,
     // and the corners. Chosen here, before either loop's prologue (it saves seventeen registers and opens 4 KiB).
@@ -2276,8 +2278,124 @@ private:
 #if ECHELON_NEON32
         float at[2 * tickFrames + 2]; // Four: the phase at each step, for waveFour
         if constexpr (Four)
-            for (int j = 0; j < steps; ++j)
-                at[j] = p, move (p, ci, stop, j);
+        {
+            // move () at each step, in asm: GCC spilled the list and the count, and stored j and which apart. The same
+            // operations on the same values (VFP, as the scalar form), each corner passed stored as move () stores it,
+            // with j and which as one word. Two steps a turn of the loop: there are 2 n, and n is never 0
+            // (renderSegment's caller). Each step of the pair has its own copy of what follows a step that passes
+            // something, so it goes back to the step after it; there stop = min (list[ci].at, 1) is list[ci].at, as
+            // only list[m] lies past 1 (stop = 1 when ci is m).
+            float* a = at;
+            Passed* to = passed + count;
+            const FoldCorner* c = list + ci;
+            uint32_t jw = (uint32_t) ci << 16, jt;
+            float t;
+            const float one = 1.0f;
+            const float* const after = at + 1;   // j = (a - after) / 4 once at[j] is stored
+            const FoldCorner* const last = list + m;
+#define ECHELON_STEP(PASS) \
+    "vstmia %[a]!, {%[p]}\n\t" \
+    "vadd.f32 %[p], %[p], %[in]\n\t" \
+    "vcmpe.f32 %[p], %[stop]\n\t" \
+    "vmrs APSR_nzcv, fpscr\n\t" \
+    "bpl " PASS "\n"
+#define ECHELON_STEPS_PASS(L, LOOP, RESUME) \
+    L ":\n\t" \
+    "sub %[jt], %[a], %[after]\n\t" \
+    "asr %[jt], %[jt], #2\n\t" \
+    "bfi %[jw], %[jt], #0, #16\n\t" \
+    "vcmpe.f32 %[p], %[one]\n\t" \
+    "vmrs APSR_nzcv, fpscr\n\t" \
+    "bpl 5f\n" \
+    LOOP ":\n\t" \
+    "vsub.f32 %[t], %[p], %[stop]\n\t" \
+    "vmul.f32 %[t], %[t], %[idt]\n\t" \
+    "vstmia %[to]!, {%[t]}\n\t" \
+    "str %[jw], [%[to]], #4\n\t" \
+    "add %[c], %[c], #16\n\t" \
+    "add %[jw], %[jw], #65536\n\t" \
+    "vldr %[stop], [%[c]]\n\t" \
+    "vcmpe.f32 %[stop], %[p]\n\t" \
+    "vmrs APSR_nzcv, fpscr\n\t" \
+    "bls " LOOP "b\n\t" \
+    "cmp %[c], %[last]\n\t" \
+    "bne " RESUME "\n\t" \
+    "vmov.f32 %[stop], %[one]\n\t" \
+    "b " RESUME "\n"
+#define ECHELON_STEPS_HEAD \
+    "1:\n\t" ECHELON_STEP ("3f") \
+    "11:\n\t" ECHELON_STEP ("13f") \
+    "2:\n\t" \
+    "cmp %[a], %[end]\n\t" \
+    "bne 1b\n\t" \
+    "b 9f\n" \
+    ECHELON_STEPS_PASS ("3", "4", "11b") \
+    ECHELON_STEPS_PASS ("13", "14", "2b") \
+    "8:\n\t" \
+    "cmp %[c], %[last]\n\t" \
+    "it eq\n\t" \
+    "vmoveq.f32 %[stop], %[one]\n\t" \
+    "tst %[jw], #1\n\t" \
+    "beq 11b\n\t" \
+    "b 2b\n" \
+    "5:\n\t" \
+    "cmp %[c], %[last]\n\t" \
+    "bhs 7f\n" \
+    "6:\n\t" \
+    "vldr %[t], [%[c]]\n\t" \
+    "vsub.f32 %[t], %[p], %[t]\n\t" \
+    "vmul.f32 %[t], %[t], %[idt]\n\t" \
+    "vstmia %[to]!, {%[t]}\n\t" \
+    "str %[jw], [%[to]], #4\n\t" \
+    "add %[c], %[c], #16\n\t" \
+    "add %[jw], %[jw], #65536\n\t" \
+    "cmp %[c], %[last]\n\t" \
+    "blo 6b\n" \
+    "7:\n\t" \
+    "vsub.f32 %[p], %[p], %[one]\n\t"
+#define ECHELON_STEPS_TAIL \
+    "mov %[c], %[list]\n\t" \
+    "bfc %[jw], #16, #16\n\t" \
+    "vldr %[stop], [%[c]]\n\t" \
+    "vcmpe.f32 %[stop], %[p]\n\t" \
+    "vmrs APSR_nzcv, fpscr\n\t" \
+    "bhi 8b\n" \
+    "10:\n\t" \
+    "vsub.f32 %[t], %[p], %[stop]\n\t" \
+    "vmul.f32 %[t], %[t], %[idt]\n\t" \
+    "vstmia %[to]!, {%[t]}\n\t" \
+    "str %[jw], [%[to]], #4\n\t" \
+    "add %[c], %[c], #16\n\t" \
+    "add %[jw], %[jw], #65536\n\t" \
+    "vldr %[stop], [%[c]]\n\t" \
+    "vcmpe.f32 %[stop], %[p]\n\t" \
+    "vmrs APSR_nzcv, fpscr\n\t" \
+    "bls 10b\n\t" \
+    "b 8b\n" \
+    "9:"
+#define ECHELON_STEPS_OPERANDS \
+    : [p] "+t"(p), [stop] "+t"(stop), [a] "+r"(a), [to] "+r"(to), [c] "+r"(c), [jw] "+r"(jw), [jt] "=&r"(jt), [t] "=&t"(t), \
+      "+m"(at), "+m"(passed) \
+    : [in] "t"(in), [idt] "t"(idt), [one] "t"(one), [end] "r"(at + steps), [after] "r"(after), [last] "r"(last), \
+      [list] "r"(list), "m"(*(const FoldCorner (*)[3 * foldCornerMax + 1]) foldCorners) \
+    : "cc"
+            // At the turn: Strings' saw step, after the corners of the turn and before those of the next
+            if constexpr (M == Model::strings)
+                asm (ECHELON_STEPS_HEAD
+                     "vmul.f32 %[t], %[p], %[idt]\n\t"
+                     "vstmia %[to]!, {%[t]}\n\t"
+                     "uxth %[jt], %[jw]\n\t"
+                     "movt %[jt], #65535\n\t"
+                     "str %[jt], [%[to]], #4\n\t" ECHELON_STEPS_TAIL ECHELON_STEPS_OPERANDS);
+            else
+                asm (ECHELON_STEPS_HEAD ECHELON_STEPS_TAIL ECHELON_STEPS_OPERANDS);
+#undef ECHELON_STEP
+#undef ECHELON_STEPS_PASS
+#undef ECHELON_STEPS_HEAD
+#undef ECHELON_STEPS_TAIL
+#undef ECHELON_STEPS_OPERANDS
+            count = (int) (to - passed), ci = (int) (c - list);
+        }
         else
 #endif
         for (int j = 0; j < steps; ++j)
@@ -2382,13 +2500,100 @@ private:
             foldCarry[s][0] = corr[steps + 3], foldCarry[s][1] = corr[steps + 4], foldCarry[s][2] = corr[steps + 5];
             foldCarryAt[s] = frameNow + (int64_t) n;
             smoothAll (own, count);
-            at[steps] = at[steps + 1] = 0.0f; // read by waveFour's last four when steps leaves two
-            const FourSums v = waveFour<M> (at, steps, g, folded, corr, gs);
-            int j = 0;
-            for (; j + 4 <= steps; j += 4)
-                dsp::neon::addFour (twice + j, v.v + j);
-            if (j < steps)
-                dsp::neon::addTwo (twice + j, v.v + j);
+            if constexpr (M == Model::organ)
+            {
+                at[steps] = at[steps + 1] = 0.0f; // read by waveFour's last four when steps leaves two
+                const FourSums v = waveFour<M> (at, steps, g, folded, corr, gs);
+                int j = 0;
+                for (; j + 4 <= steps; j += 4)
+                    dsp::neon::addFour (twice + j, v.v + j);
+                if (j < steps)
+                    dsp::neon::addTwo (twice + j, v.v + j);
+            }
+            else
+            {
+                // Strings' and Drone's waveFour, added into twice as it goes, in asm: the same operations in the same
+                // order (four lanes a turn; when steps leaves two, the last turn's other two lanes are not used).
+                const float* a = at;
+                const float* r = corr + 3;
+                const float* k = gs;
+                float* o = twice;
+                int left = steps - 4;
+#define ECHELON_WAVE_FOUR(GAINS) \
+    "vld1.32 {d16-d17}, [%[a]]!\n\t" ECHELON_WAVE_SHAPE \
+    "cbz %[folded], 4f\n\t" \
+    "vmul.f32 q10, q10, d0[1]\n\t" \
+    "vadd.f32 q10, q10, q15\n\t" \
+    "vmul.f32 q11, q10, d1[0]\n\t" \
+    "vcvt.s32.f32 q11, q11\n\t" \
+    "vcvt.f32.s32 q11, q11\n\t" \
+    "vmul.f32 q11, q11, d0[0]\n\t" \
+    "vsub.f32 q10, q10, q11\n\t" \
+    "vsub.f32 q10, q10, q14\n\t" \
+    "vabs.f32 q10, q10\n\t" \
+    "vsub.f32 q10, q2, q10\n" \
+    "4:\n\t" \
+    "vld1.32 {d22-d23}, [%[r]]!\n\t" \
+    "vadd.f32 q10, q10, q11\n\t" \
+    "cbz %[k], 5f\n\t" GAINS \
+    "vmov d27, d26\n\t" \
+    "vzip.32 d26, d27\n\t" \
+    "vmul.f32 q10, q10, q13\n" \
+    "5:\n\t"
+#define ECHELON_WAVE_ASM \
+    asm ("vmov.f32 q0, #4.0\n\t" \
+         "vmov.32 d0[1], %[g]\n\t" \
+         "vmov.f32 d1, #0.25\n\t" \
+         "vmov.f32 s3, #2.0\n\t" \
+         "vmov.f32 q1, #0.5\n\t" \
+         "vmov.f32 q2, #1.0\n\t" \
+         "vmov.f32 q3, #3.0\n\t" \
+         "vmov.f32 q14, #2.0\n\t" \
+         "vmov.f32 q15, #9.0\n\t" \
+         "cmp %[left], #0\n\t" \
+         "blt 7f\n" \
+         "1:\n\t" ECHELON_WAVE_FOUR ("vld1.32 {d26}, [%[k]]!\n\t") \
+         "vld1.32 {d24-d25}, [%[o]]\n\t" \
+         "vadd.f32 q12, q12, q10\n\t" \
+         "vst1.32 {d24-d25}, [%[o]]!\n\t" \
+         "subs %[left], %[left], #4\n\t" \
+         "bge 1b\n" \
+         "7:\n\t" \
+         "adds %[left], %[left], #4\n\t" \
+         "beq 9f\n\t" ECHELON_WAVE_FOUR ("vld1.32 {d26[]}, [%[k]]\n\t") \
+         "vld1.32 {d24}, [%[o]]\n\t" \
+         "vadd.f32 d24, d24, d20\n\t" \
+         "vst1.32 {d24}, [%[o]]\n" \
+         "9:" \
+         : [a] "+r"(a), [r] "+r"(r), [k] "+l"(k), [o] "+r"(o), [left] "+r"(left), "+m"(*(float (*)[2 * tickFrames]) twice) \
+         : [g] "r"(g), [folded] "l"((int) folded), "m"(at), "m"(corr), \
+           "m"(*(const float (*)[tickFrames]) (gs != nullptr ? gs : at)) \
+         : "cc", "d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7", "d16", "d17", "d18", "d19", "d20", "d21", "d22", "d23", \
+           "d24", "d25", "d26", "d27", "d28", "d29", "d30", "d31")
+                if constexpr (M == Model::strings)
+                {
+                    // 2 p - 1 (2 in d1[1])
+#define ECHELON_WAVE_SHAPE \
+    "vmul.f32 q10, q8, d1[1]\n\t" \
+    "vsub.f32 q10, q10, q2\n\t"
+                    ECHELON_WAVE_ASM;
+#undef ECHELON_WAVE_SHAPE
+                }
+                else
+                {
+                    // p < 0.5 ? 4 p - 1 : 3 - 4 p
+#define ECHELON_WAVE_SHAPE \
+    "vmul.f32 q9, q8, d0[0]\n\t" \
+    "vcgt.f32 q10, q1, q8\n\t" \
+    "vsub.f32 q11, q9, q2\n\t" \
+    "vsub.f32 q12, q3, q9\n\t" \
+    "vbsl q10, q11, q12\n\t"
+                    ECHELON_WAVE_ASM;
+#undef ECHELON_WAVE_SHAPE
+                }
+#undef ECHELON_WAVE_FOUR
+#undef ECHELON_WAVE_ASM
+            }
             return;
         }
         else
@@ -2410,9 +2615,10 @@ private:
     }
 
 #if ECHELON_NEON32
-    // foldLoop's last loop four steps at a time on NEON: each step's folded wave from its phase (at), plus its
+    // Organ's last loop in foldLoop four steps at a time on NEON: each step's folded wave from its phase (at), plus its
     // residual, times its Chord gain when gs is given, each lane the scalar form to the bit; foldLoop adds them into
-    // twice. Out of line and pure, as foldResiduals, so GCC sees it write nothing but its result.
+    // twice. Out of line and pure, as foldResiduals, so GCC sees it write nothing but its result. (Strings' and Drone's
+    // are in asm in foldLoop, added into twice as they go.)
     struct FourSums
     {
         float v[2 * tickFrames + 2];
@@ -2420,21 +2626,12 @@ private:
     template <Model M>
     __attribute__ ((noinline, pure)) static FourSums waveFour (const float* at, int steps, float g, bool folded, const float* corr, const float* gs)
     {
+        static_assert (M == Model::organ);
         FourSums out;
         using dsp::neon::dup;
         for (int j = 0; j < steps; j += 4)
         {
-            const float32x4_t p = vld1q_f32 (at + j);
-            float32x4_t y;
-            if constexpr (M == Model::organ)
-                y = dsp::neon::sinTurns (p);
-            else if constexpr (M == Model::strings)
-                y = vsubq_f32 (vmulq_f32 (dup (2.0f), p), dup (1.0f));
-            else
-            {
-                const float32x4_t four = vmulq_f32 (dup (4.0f), p);
-                y = vbslq_f32 (dsp::neon::greater (dup (0.5f), p), vsubq_f32 (four, dup (1.0f)), vsubq_f32 (dup (3.0f), four));
-            }
+            float32x4_t y = dsp::neon::sinTurns (vld1q_f32 (at + j));
             y = folded ? dsp::neon::foldTri (vmulq_n_f32 (y, g)) : y;
             float32x4_t v = vaddq_f32 (y, vld1q_f32 (corr + j + 3));
             if (gs != nullptr)
@@ -2448,34 +2645,334 @@ private:
         return out;
     }
 
-    // Drone's and Strings' smooth () in foldLoop, four corners at a time on NEON (dsp::neon::rampResiduals), each lane
-    // to the bit as smooth () works it out; then each corner's residual is added in its order. It stops with one
-    // corner or none left, or at Strings' saw step, and returns where.
+    // rampFour's kernel in two pieces: from y (q8) and d1 (q9), k1 = d1 in, u = 1 - y, the fifth and sixth residuals
+    // (middle (1 + y), and u4 u (-1/720)) zipped so corner l's are in d24 + l; then the second (middle (1 + u)), the
+    // third (u's inner piece), the fourth (y's) and the first (y4 y (-1/720)), each times k1, turned so corner 0's first
+    // four are in q11, 1's in q12, 2's in q14 and 3's in q15. ECHELON_RAMP_TWO_THREE is rampFour's asm for two or three
+    // corners from e (c of them): y in d16 and d17[0], d1 in d18 and d19[0], the other lanes unused.
+#define ECHELON_RAMP_FIRST \
+    "vmul.f32 q9, q9, d1[1]\n\t" \
+    "vmov.f32 q15, #1.0\n\t" \
+    "vsub.f32 q10, q15, q8\n\t" \
+    "vadd.f32 q11, q15, q8\n\t" \
+    "vdup.32 q12, d4[0]\n\t" \
+    "vmla.f32 q12, q11, d0[1]\n\t" \
+    "vdup.32 q13, d4[1]\n\t" \
+    "vmla.f32 q13, q11, q12\n\t" \
+    "vdup.32 q12, d5[0]\n\t" \
+    "vmla.f32 q12, q11, q13\n\t" \
+    "vdup.32 q13, d5[1]\n\t" \
+    "vmla.f32 q13, q11, q12\n\t" \
+    "vdup.32 q12, d6[0]\n\t" \
+    "vmla.f32 q12, q11, q13\n\t" \
+    "vmul.f32 q12, q12, q9\n\t" \
+    "vmul.f32 q11, q10, q10\n\t" \
+    "vmul.f32 q13, q11, q11\n\t" \
+    "vmul.f32 q13, q13, q10\n\t" \
+    "vmul.f32 q13, q13, d1[0]\n\t" \
+    "vmul.f32 q13, q13, q9\n\t" \
+    "vzip.32 q12, q13\n\t"
+#define ECHELON_RAMP_SECOND \
+    "vadd.f32 q14, q15, q10\n\t" \
+    "vdup.32 q12, d4[0]\n\t" \
+    "vmla.f32 q12, q14, d0[1]\n\t" \
+    "vdup.32 q13, d4[1]\n\t" \
+    "vmla.f32 q13, q14, q12\n\t" \
+    "vdup.32 q12, d5[0]\n\t" \
+    "vmla.f32 q12, q14, q13\n\t" \
+    "vdup.32 q13, d5[1]\n\t" \
+    "vmla.f32 q13, q14, q12\n\t" \
+    "vdup.32 q12, d6[0]\n\t" \
+    "vmla.f32 q12, q14, q13\n\t" \
+    "vmul.f32 q12, q12, q9\n\t" \
+    "vdup.32 q13, d2[0]\n\t" \
+    "vmla.f32 q13, q10, d0[0]\n\t" \
+    "vdup.32 q14, d2[1]\n\t" \
+    "vmla.f32 q14, q11, q13\n\t" \
+    "vdup.32 q13, d3[0]\n\t" \
+    "vmla.f32 q13, q10, q14\n\t" \
+    "vdup.32 q14, d3[1]\n\t" \
+    "vmla.f32 q14, q10, q13\n\t" \
+    "vmul.f32 q14, q14, q9\n\t" \
+    "vmul.f32 q10, q8, q8\n\t" \
+    "vdup.32 q13, d2[0]\n\t" \
+    "vmla.f32 q13, q8, d0[0]\n\t" \
+    "vdup.32 q15, d2[1]\n\t" \
+    "vmla.f32 q15, q10, q13\n\t" \
+    "vdup.32 q13, d3[0]\n\t" \
+    "vmla.f32 q13, q8, q15\n\t" \
+    "vdup.32 q15, d3[1]\n\t" \
+    "vmla.f32 q15, q8, q13\n\t" \
+    "vmul.f32 q15, q15, q9\n\t" \
+    "vmul.f32 q11, q10, q10\n\t" \
+    "vmul.f32 q11, q11, q8\n\t" \
+    "vmul.f32 q11, q11, d1[0]\n\t" \
+    "vmul.f32 q11, q11, q9\n\t" \
+    "vtrn.32 q11, q12\n\t" \
+    "vtrn.32 q14, q15\n\t" \
+    "vswp d23, d28\n\t" \
+    "vswp d25, d30\n\t"
+#define ECHELON_RAMP_TWO_THREE \
+    asm ("vldm %[k], {d0-d6}\n\t" \
+    "vmov.32 d1[1], %[in]\n\t" \
+    "vld2.32 {d16-d17}, [%[e]]\n\t" \
+    "ldrsh %[t0], [%[e], #6]\n\t" \
+    "ldrsh %[t1], [%[e], #14]\n\t" \
+    "add %[t0], %[w], %[t0], lsl #4\n\t" \
+    "add %[t1], %[w], %[t1], lsl #4\n\t" \
+    "vld1.32 {d18[0]}, [%[t0]]\n\t" \
+    "vld1.32 {d18[1]}, [%[t1]]\n\t" \
+    "cmp %[c], #3\n\t" \
+    "bne 3f\n\t" \
+    "add %[t0], %[e], #16\n\t" \
+    "vld1.32 {d17[0]}, [%[t0]]\n\t" \
+    "ldrsh %[t0], [%[e], #22]\n\t" \
+    "add %[t0], %[w], %[t0], lsl #4\n\t" \
+    "vld1.32 {d19[0]}, [%[t0]]\n" \
+    "3:\n\t" \
+    ECHELON_RAMP_FIRST \
+    "ldrsh %[t0], [%[e], #4]\n\t" \
+    "ldrsh %[t1], [%[e], #12]\n\t" \
+    "add %[t0], %[z], %[t0], lsl #2\n\t" \
+    "add %[t1], %[z], %[t1], lsl #2\n\t" \
+    "vldr d28, [%[t0], #16]\n\t" \
+    "vadd.f32 d28, d28, d24\n\t" \
+    "vstr d28, [%[t0], #16]\n\t" \
+    "vldr d28, [%[t1], #16]\n\t" \
+    "vadd.f32 d28, d28, d25\n\t" \
+    "vstr d28, [%[t1], #16]\n\t" \
+    "cmp %[c], #3\n\t" \
+    "bne 4f\n\t" \
+    "ldrsh %[t2], [%[e], #20]\n\t" \
+    "add %[t2], %[z], %[t2], lsl #2\n\t" \
+    "vldr d28, [%[t2], #16]\n\t" \
+    "vadd.f32 d28, d28, d26\n\t" \
+    "vstr d28, [%[t2], #16]\n\t" \
+    "4:\n\t" \
+    ECHELON_RAMP_SECOND \
+    "vld1.32 {d16-d17}, [%[t0]]\n\t" \
+    "vadd.f32 q8, q8, q11\n\t" \
+    "vst1.32 {d16-d17}, [%[t0]]\n\t" \
+    "vld1.32 {d16-d17}, [%[t1]]\n\t" \
+    "vadd.f32 q8, q8, q12\n\t" \
+    "vst1.32 {d16-d17}, [%[t1]]\n\t" \
+    "cmp %[c], #3\n\t" \
+    "bne 5f\n\t" \
+    "vld1.32 {d16-d17}, [%[t2]]\n\t" \
+    "vadd.f32 q8, q8, q14\n\t" \
+    "vst1.32 {d16-d17}, [%[t2]]\n" \
+    "5:" \
+    : "+m"(*(float (*)[2 * tickFrames + 12]) corr), [t0] "=&r"(t0), [t1] "=&r"(t1), [t2] "=&r"(t2) \
+    : [e] "r"(e), [c] "r"(c), [w] "r"(d1s), [z] "r"(at1), [in] "r"(in), [k] "r"(dsp::neon::rampConstants), \
+    "m"(*(const P (*)[(2 * tickFrames + 2) * (foldCornerMax + 1)]) passed), \
+    "m"(*(const FoldCorner (*)[foldCornerMax]) list), "m"(dsp::neon::rampConstants) \
+    : "cc", "d0", "d1", "d2", "d3", "d4", "d5", "d6", "d16", "d17", "d18", "d19", "d20", "d21", "d22", "d23", \
+    "d24", "d25", "d26", "d27", "d28", "d29", "d30", "d31");
+    // Drone's corners in rampFour when there are four or more: the fours in one loop (the kernel with no tests of c), then
+    // two or three left as rampFour takes them. Out of line, so rampFour's own call for two or three stays as short.
+    template <typename P>
+    __attribute__ ((noinline)) static int rampFoursThen (const P* passed, int from, int to, const FoldCorner* list, float* corr, float in)
+    {
+        const float* const d1s = &list[0].d1;
+        float* const at1 = corr + 1;
+        const P* e = passed + from;
+        int n = (to - from) >> 2, t0, t1, t2, t3;
+        asm ("vldm %[k], {d0-d6}\n\t"
+             "vmov.32 d1[1], %[in]\n"
+             "1:\n\t"
+             "vld2.32 {d16-d19}, [%[e]]!\n\t"
+             "ldrsh %[t0], [%[e], #-26]\n\t"
+             "ldrsh %[t1], [%[e], #-18]\n\t"
+             "ldrsh %[t2], [%[e], #-10]\n\t"
+             "ldrsh %[t3], [%[e], #-2]\n\t"
+             "add %[t0], %[w], %[t0], lsl #4\n\t"
+             "add %[t1], %[w], %[t1], lsl #4\n\t"
+             "add %[t2], %[w], %[t2], lsl #4\n\t"
+             "add %[t3], %[w], %[t3], lsl #4\n\t"
+             "vld1.32 {d18[0]}, [%[t0]]\n\t"
+             "vld1.32 {d18[1]}, [%[t1]]\n\t"
+             "vld1.32 {d19[0]}, [%[t2]]\n\t"
+             "vld1.32 {d19[1]}, [%[t3]]\n\t" ECHELON_RAMP_FIRST
+             "ldrsh %[t0], [%[e], #-28]\n\t"
+             "ldrsh %[t1], [%[e], #-20]\n\t"
+             "ldrsh %[t2], [%[e], #-12]\n\t"
+             "ldrsh %[t3], [%[e], #-4]\n\t"
+             "add %[t0], %[z], %[t0], lsl #2\n\t"
+             "add %[t1], %[z], %[t1], lsl #2\n\t"
+             "add %[t2], %[z], %[t2], lsl #2\n\t"
+             "add %[t3], %[z], %[t3], lsl #2\n\t"
+             "vldr d28, [%[t0], #16]\n\t"
+             "vadd.f32 d28, d28, d24\n\t"
+             "vstr d28, [%[t0], #16]\n\t"
+             "vldr d28, [%[t1], #16]\n\t"
+             "vadd.f32 d28, d28, d25\n\t"
+             "vstr d28, [%[t1], #16]\n\t"
+             "vldr d28, [%[t2], #16]\n\t"
+             "vadd.f32 d28, d28, d26\n\t"
+             "vstr d28, [%[t2], #16]\n\t"
+             "vldr d28, [%[t3], #16]\n\t"
+             "vadd.f32 d28, d28, d27\n\t"
+             "vstr d28, [%[t3], #16]\n\t" ECHELON_RAMP_SECOND
+             "vld1.32 {d16-d17}, [%[t0]]\n\t"
+             "vadd.f32 q8, q8, q11\n\t"
+             "vst1.32 {d16-d17}, [%[t0]]\n\t"
+             "vld1.32 {d16-d17}, [%[t1]]\n\t"
+             "vadd.f32 q8, q8, q12\n\t"
+             "vst1.32 {d16-d17}, [%[t1]]\n\t"
+             "vld1.32 {d16-d17}, [%[t2]]\n\t"
+             "vadd.f32 q8, q8, q14\n\t"
+             "vst1.32 {d16-d17}, [%[t2]]\n\t"
+             "vld1.32 {d16-d17}, [%[t3]]\n\t"
+             "vadd.f32 q8, q8, q15\n\t"
+             "vst1.32 {d16-d17}, [%[t3]]\n\t"
+             "subs %[n], %[n], #1\n\t"
+             "bne 1b"
+             : "+m"(*(float (*)[2 * tickFrames + 12]) corr), [e] "+r"(e), [n] "+r"(n), [t0] "=&r"(t0), [t1] "=&r"(t1),
+               [t2] "=&r"(t2), [t3] "=&r"(t3)
+             : [w] "r"(d1s), [z] "r"(at1), [in] "r"(in), [k] "r"(dsp::neon::rampConstants),
+               "m"(*(const P (*)[(2 * tickFrames + 2) * (foldCornerMax + 1)]) passed),
+               "m"(*(const FoldCorner (*)[foldCornerMax]) list), "m"(dsp::neon::rampConstants)
+             : "cc", "d0", "d1", "d2", "d3", "d4", "d5", "d6", "d16", "d17", "d18", "d19", "d20", "d21", "d22", "d23", "d24",
+               "d25", "d26", "d27", "d28", "d29", "d30", "d31");
+        const int c = (to - from) & 3;
+        if (c < 2)
+            return to - c;
+        ECHELON_RAMP_TWO_THREE;
+        return to;
+    }
+
+    // Drone's and Strings' smooth () in foldLoop, four corners at a time on NEON, a lane a corner, each lane to the bit
+    // as smooth () works it out: blamp6Six (y) times k1 = d1 in (dsp::neon::rampConstants), then each corner's six
+    // residuals added into corr in its order. In asm: GCC's form stored the residuals to the stack to add them, spilled,
+    // and loaded each constant in two halves. The fifth and sixth go in for every corner first, then the first four:
+    // the same order for every sum, as a corner's j is never less than an earlier one's, so the corners that reach a
+    // sum with their fifth or sixth come before those that reach it with their first four (and so for any grouping of
+    // the corners in order). It stops with one corner or none left, or at Strings' saw step, and returns where. Drone's
+    // four or more go to rampFoursThen, its two or three to ECHELON_RAMP_TWO_THREE with no loop around them: GCC's
+    // loop, and a call inside it, cost Drone's calls with two or three corners (most of them in Chord) more setup.
     template <Model M, typename P>
     __attribute__ ((noinline)) static int rampFour (const P* passed, int from, int to, const FoldCorner* list, float* corr, float in)
     {
-        int i = from;
-        for (int c; to - i >= 2; i += c)
+        static_assert (sizeof (P) == 8 && offsetof (P, y) == 0 && offsetof (P, j) == 4 && offsetof (P, which) == 6);
+        static_assert (sizeof (FoldCorner) == 16 && offsetof (FoldCorner, d1) == 4);
+        const float* const d1s = &list[0].d1; // corner which's d1 16 which bytes on
+        float* const at1 = corr + 1;          // a corner's first residual goes to corr[j + 1]
+        if constexpr (M != Model::strings)
         {
-            const int most = std::min (4, to - i);
-            c = most;
-            if constexpr (M == Model::strings)
-                for (c = 0; c < most && passed[i + c].which >= 0;)
-                    ++c;
+            if (to - from >= 4)
+                return rampFoursThen (passed, from, to, list, corr, in);
+            const int c = to - from;
             if (c < 2)
-                return i;
-            dsp::neon::Ramps four;
-            for (int l = 0; l < 4; ++l)
-            {
-                const P& e = passed[i + (l < c ? l : c - 1)]; // the last lanes repeat a corner, unused
-                four.y[l] = e.y, four.d1[l] = list[e.which].d1;
-            }
-            const dsp::neon::Spans r = dsp::neon::rampResiduals (four, in);
-            for (int l = 0; l < c; ++l)
-                dsp::neon::addSpan (corr + passed[i + l].j + 1, r.a + 4 * l, r.b + 2 * l);
+                return from;
+            const P* const e = passed + from;
+            int t0, t1, t2;
+            ECHELON_RAMP_TWO_THREE;
+            return to;
         }
-        return i;
+        else
+        {
+            int i = from;
+            for (int c; to - i >= 2; i += c)
+            {
+                const int most = std::min (4, to - i);
+                c = most;
+                if constexpr (M == Model::strings)
+                    for (c = 0; c < most && passed[i + c].which >= 0;)
+                        ++c;
+                if (c < 2)
+                    return i;
+                const P* const e = passed + i;
+                int t0, t1, t2, t3;
+                asm ("vldm %[k], {d0-d6}\n\t"
+                     "vmov.32 d1[1], %[in]\n\t"
+                     // y of each corner in q8, its d1 in q9 (the lanes past c hold what they held, unused)
+                     "cmp %[c], #4\n\t"
+                     "bne 2f\n\t"
+                     "vld2.32 {d16-d19}, [%[e]]\n\t"
+                     "ldrsh %[t0], [%[e], #6]\n\t"
+                     "ldrsh %[t1], [%[e], #14]\n\t"
+                     "ldrsh %[t2], [%[e], #22]\n\t"
+                     "ldrsh %[t3], [%[e], #30]\n\t"
+                     "add %[t0], %[w], %[t0], lsl #4\n\t"
+                     "add %[t1], %[w], %[t1], lsl #4\n\t"
+                     "add %[t2], %[w], %[t2], lsl #4\n\t"
+                     "add %[t3], %[w], %[t3], lsl #4\n\t"
+                     "vld1.32 {d18[0]}, [%[t0]]\n\t"
+                     "vld1.32 {d18[1]}, [%[t1]]\n\t"
+                     "vld1.32 {d19[0]}, [%[t2]]\n\t"
+                     "vld1.32 {d19[1]}, [%[t3]]\n\t"
+                     "b 3f\n"
+                     "2:\n\t"
+                     "vld2.32 {d16-d17}, [%[e]]\n\t"
+                     "ldrsh %[t0], [%[e], #6]\n\t"
+                     "ldrsh %[t1], [%[e], #14]\n\t"
+                     "add %[t0], %[w], %[t0], lsl #4\n\t"
+                     "add %[t1], %[w], %[t1], lsl #4\n\t"
+                     "vld1.32 {d18[0]}, [%[t0]]\n\t"
+                     "vld1.32 {d18[1]}, [%[t1]]\n\t"
+                     "cmp %[c], #3\n\t"
+                     "bne 3f\n\t"
+                     "add %[t0], %[e], #16\n\t"
+                     "vld1.32 {d17[0]}, [%[t0]]\n\t"
+                     "ldrsh %[t0], [%[e], #22]\n\t"
+                     "add %[t0], %[w], %[t0], lsl #4\n\t"
+                     "vld1.32 {d19[0]}, [%[t0]]\n"
+                     "3:\n\t"
+                     ECHELON_RAMP_FIRST
+                     "ldrsh %[t0], [%[e], #4]\n\t"
+                     "ldrsh %[t1], [%[e], #12]\n\t"
+                     "add %[t0], %[z], %[t0], lsl #2\n\t"
+                     "add %[t1], %[z], %[t1], lsl #2\n\t"
+                     "vldr d28, [%[t0], #16]\n\t"
+                     "vadd.f32 d28, d28, d24\n\t"
+                     "vstr d28, [%[t0], #16]\n\t"
+                     "vldr d28, [%[t1], #16]\n\t"
+                     "vadd.f32 d28, d28, d25\n\t"
+                     "vstr d28, [%[t1], #16]\n\t"
+                     "cmp %[c], #3\n\t"
+                     "blt 4f\n\t"
+                     "ldrsh %[t2], [%[e], #20]\n\t"
+                     "add %[t2], %[z], %[t2], lsl #2\n\t"
+                     "vldr d28, [%[t2], #16]\n\t"
+                     "vadd.f32 d28, d28, d26\n\t"
+                     "vstr d28, [%[t2], #16]\n\t"
+                     "beq 4f\n\t"
+                     "ldrsh %[t3], [%[e], #28]\n\t"
+                     "add %[t3], %[z], %[t3], lsl #2\n\t"
+                     "vldr d28, [%[t3], #16]\n\t"
+                     "vadd.f32 d28, d28, d27\n\t"
+                     "vstr d28, [%[t3], #16]\n"
+                     "4:\n\t"
+                     ECHELON_RAMP_SECOND
+                     "vld1.32 {d16-d17}, [%[t0]]\n\t"
+                     "vadd.f32 q8, q8, q11\n\t"
+                     "vst1.32 {d16-d17}, [%[t0]]\n\t"
+                     "vld1.32 {d16-d17}, [%[t1]]\n\t"
+                     "vadd.f32 q8, q8, q12\n\t"
+                     "vst1.32 {d16-d17}, [%[t1]]\n\t"
+                     "cmp %[c], #3\n\t"
+                     "blt 5f\n\t"
+                     "vld1.32 {d16-d17}, [%[t2]]\n\t"
+                     "vadd.f32 q8, q8, q14\n\t"
+                     "vst1.32 {d16-d17}, [%[t2]]\n\t"
+                     "beq 5f\n\t"
+                     "vld1.32 {d16-d17}, [%[t3]]\n\t"
+                     "vadd.f32 q8, q8, q15\n\t"
+                     "vst1.32 {d16-d17}, [%[t3]]\n"
+                     "5:"
+                     : "+m"(*(float (*)[2 * tickFrames + 12]) corr), [t0] "=&r"(t0), [t1] "=&r"(t1), [t2] "=&r"(t2), [t3] "=&r"(t3)
+                     : [e] "r"(e), [c] "r"(c), [w] "r"(d1s), [z] "r"(at1), [in] "r"(in), [k] "r"(dsp::neon::rampConstants),
+                       "m"(*(const P (*)[(2 * tickFrames + 2) * (foldCornerMax + 1)]) passed),
+                       "m"(*(const FoldCorner (*)[foldCornerMax]) list), "m"(dsp::neon::rampConstants)
+                     : "cc", "d0", "d1", "d2", "d3", "d4", "d5", "d6", "d16", "d17", "d18", "d19", "d20", "d21", "d22", "d23",
+                       "d24", "d25", "d26", "d27", "d28", "d29", "d30", "d31");
+            }
+            return i;
+        }
     }
+#undef ECHELON_RAMP_FIRST
+#undef ECHELON_RAMP_SECOND
+#undef ECHELON_RAMP_TWO_THREE
 
     // Organ's smooth () in foldLoop, four corners at a time on NEON (dsp::neon::foldResiduals), each lane to the bit as
     // smooth () works it out; then each corner's residual is added in its order. It stops with one corner or none left

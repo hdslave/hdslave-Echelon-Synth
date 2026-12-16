@@ -263,65 +263,6 @@ inline bool roundsAsScalar()
 }
 inline float32x4_t mla (float c, float32x4_t a, float32x4_t t) { return vmlaq_f32 (vdupq_n_f32 (c), a, t); } // c + a t
 inline float32x4_t dup (float c) { return vdupq_n_f32 (c); }
-// blamp6Six's pieces
-inline float32x4_t rampInner (float32x4_t a, float32x4_t aa)
-{
-    float32x4_t t = mla (-1.0f / 8.0f, a, dup (7.0f / 180.0f));
-    t = mla (5.0f / 12.0f, aa, t);
-    t = mla (-0.5f, a, t);
-    return mla (17.0f / 120.0f, a, t);
-}
-inline float32x4_t rampMiddle (float32x4_t a)
-{
-    float32x4_t t = mla (7.0f / 48.0f, a, dup (-11.0f / 720.0f));
-    t = mla (-13.0f / 24.0f, a, t);
-    t = mla (23.0f / 24.0f, a, t);
-    t = mla (-37.0f / 48.0f, a, t);
-    return mla (47.0f / 240.0f, a, t);
-}
-inline float32x4_t rampOuter (float32x4_t t, float32x4_t t4) { return vmulq_f32 (vmulq_f32 (t4, t), dup (-1.0f / 720.0f)); }
-// blamp6CurveSix's
-inline float32x4_t curveInner (float32x4_t a, float32x4_t aa)
-{
-    float32x4_t t = mla (-1.0f / 40.0f, a, dup (7.0f / 1080.0f));
-    t = mla (5.0f / 36.0f, aa, t);
-    t = mla (-0.25f, a, t);
-    t = mla (17.0f / 120.0f, a, t);
-    return vmulq_f32 (a, t);
-}
-inline float32x4_t curveMiddle (float32x4_t a)
-{
-    float32x4_t t = mla (7.0f / 240.0f, a, dup (-11.0f / 4320.0f));
-    t = mla (-13.0f / 96.0f, a, t);
-    t = mla (23.0f / 72.0f, a, t);
-    t = mla (-37.0f / 96.0f, a, t);
-    t = mla (47.0f / 240.0f, a, t);
-    return mla (-13.0f / 1440.0f, a, t);
-}
-inline float32x4_t curveOuter (float32x4_t t2, float32x4_t t4) { return vmulq_f32 (vmulq_f32 (t4, t2), dup (1.0f / 4320.0f)); }
-// blamp6JerkSix's
-inline float32x4_t jerkInner (float32x4_t a, float32x4_t aa)
-{
-    float32x4_t t = mla (-1.0f / 240.0f, a, dup (1.0f / 1080.0f));
-    t = mla (5.0f / 144.0f, aa, t);
-    t = mla (-1.0f / 12.0f, a, t);
-    t = mla (17.0f / 240.0f, a, t);
-    return mla (-23.0f / 1008.0f, aa, t);
-}
-inline float32x4_t jerkMiddle (float32x4_t a)
-{
-    float32x4_t t = mla (7.0f / 1440.0f, a, dup (-11.0f / 30240.0f));
-    t = mla (-13.0f / 480.0f, a, t);
-    t = mla (23.0f / 288.0f, a, t);
-    t = mla (-37.0f / 288.0f, a, t);
-    t = mla (47.0f / 480.0f, a, t);
-    t = mla (-13.0f / 1440.0f, a, t);
-    return mla (-31.0f / 1440.0f, a, t);
-}
-inline float32x4_t jerkOuter (float32x4_t t, float32x4_t t2, float32x4_t t4)
-{
-    return vmulq_f32 (vmulq_f32 (vmulq_f32 (t4, t2), t), dup (-1.0f / 30240.0f));
-}
 // Organ's: k1 blamp6 + (k2 curve + k3 jerk), as the engine sums them, k1 = d1 in, k2 = d2 e2 and k3 = d3 e3. Where
 // blamp6CurveSix negates its piece (steps 0 to 2), k3 jerk - k2 curve instead, the same to the bit (rounding to
 // nearest is symmetric). Out of line and declared pure: GCC 11 gives its ARM NEON builtins no attributes, so its
@@ -610,25 +551,12 @@ __attribute__ ((noinline, pure)) inline Spans foldResiduals (const Corners& c, f
     return out;
 }
 
-// Drone's and Strings' corners: blamp6Six times k1 = d1 in, as smooth () works them out, four corners at a time.
-struct Ramps
-{
-    float y[4], d1[4];
+// Drone's and Strings' corners (Engine::rampFour): blamp6Six's constants, as rampFour's asm reads them (d0 to d6).
+// d1[1] is where it puts in.
+alignas (16) inline constexpr float rampConstants[14] = {
+    7.0f / 180.0f, -11.0f / 720.0f,  -1.0f / 720.0f, 0.0f,          -1.0f / 8.0f,  5.0f / 12.0f,   -0.5f,
+    17.0f / 120.0f, 7.0f / 48.0f,     -13.0f / 24.0f, 23.0f / 24.0f, -37.0f / 48.0f, 47.0f / 240.0f, 0.0f,
 };
-__attribute__ ((noinline, pure)) inline Spans rampResiduals (const Ramps& c, float in)
-{
-    float32x4_t r[6];
-    const float32x4_t y = vld1q_f32 (c.y), k1 = vmulq_n_f32 (vld1q_f32 (c.d1), in);
-    const float32x4_t y2 = vmulq_f32 (y, y), y4 = vmulq_f32 (y2, y2);
-    r[0] = vmulq_f32 (rampOuter (y, y4), k1);
-    r[3] = vmulq_f32 (rampInner (y, y2), k1);
-    r[4] = vmulq_f32 (rampMiddle (vaddq_f32 (dup (1.0f), y)), k1);
-    const float32x4_t u = vsubq_f32 (dup (1.0f), y), u2 = vmulq_f32 (u, u), u4 = vmulq_f32 (u2, u2);
-    r[1] = vmulq_f32 (rampMiddle (vaddq_f32 (dup (1.0f), u)), k1);
-    r[2] = vmulq_f32 (rampInner (u, u2), k1);
-    r[5] = vmulq_f32 (rampOuter (u, u4), k1);
-    return spans (r);
-}
 
 // a > b in each lane. GCC 11 writes its float compares (vcgtq_f32 and the rest) as C vector compares, which it works
 // out one lane at a time with the scalar unit; this is the one NEON instruction.

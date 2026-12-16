@@ -263,6 +263,18 @@ std::vector<Scenario> scenarios()
         s.events = { on (0, 60), midi (48007, 0xb0, 120, 0), on (72000, 64), midi (144011, 0xb0, 120, 0), on (168000, 67) };
         list.push_back (s);
     }
+    // A slot's phase landing exactly on its folder's corners: Drone at Character 0.5 (fold gain 4, corners every 1/16
+    // around half a turn, and at 0 and 0.5), one Chord note of 3,520 Hz at 14,080 Hz, so the slot starts at phase 0 and
+    // steps exactly 1/8 a step. A step from 0.375 passes 0.4375 and lands on 0.5, and one from 0.875 lands on the turn
+    // and the corner at 0: a corner at the phase is passed there (as at <= p), not on the next step (0.4.7).
+    {
+        Scenario s;
+        s.name = "fold-corner-tie";
+        s.values = { { "Play Mode", 1 }, { "Model", 2 }, { "Character", 0.5 } };
+        s.rate = 14080.0, s.seconds = 2.0;
+        s.events = { on (0, 105), off (21120, 105) };
+        list.push_back (s);
+    }
     // Other block sizes (each the same sound as its 128-frame twin) and other rates. (A host tells its transport once a
     // block, so a scenario whose song stops, jumps or wavers sounds where each block size hears it: none is twinned.)
     for (const char* base : { "random-0", "drone-latch", "preset-reed-chord", "self-oscillation", "return-runaway", "seq-song", "seq-free",
