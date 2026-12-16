@@ -148,11 +148,30 @@ $(OUT)/sp16/host: tests/host.cpp tests/harness.h tests/png.h src/melodee_screen.
 	@mkdir -p $(OUT)/sp16
 	$(SP16_CXX) -std=c++17 -O2 $(WARN) -Wno-psabi $(HOST_INCLUDES) tests/host.cpp -static-libstdc++ -static-libgcc -ldl -o $@
 
-sp16-test: $(OUT)/Echelon-sp16.clap $(OUT)/sp16/Echelon-loadhook.clap $(OUT)/sp16/host
+# The SP-16 build smooths Organ's corners four at a time with NEON (src/dsp.h, dsp::neon). The same build without that
+# path (-DECHELON_NO_NEON, never shipped) and the fingerprint's scenarios on the Cortex-A9 check it: every scenario
+# must give the same bits both ways.
+$(OUT)/sp16/Echelon-noneon.clap: $(SOURCES) $(HEADERS) src/exports.map Makefile
+	@mkdir -p $(OUT)/sp16
+	$(SP16_CXX) $(SP16_CXXFLAGS) -DECHELON_NO_NEON $(SOURCES) $(LDFLAGS) -o $@
+
+$(OUT)/sp16/fingerprint: tests/fingerprint.cpp tests/fingerprint_scenarios.h tests/harness.h Makefile
+	@mkdir -p $(OUT)/sp16
+	$(SP16_CXX) -std=c++17 -O2 $(WARN) -Wno-psabi $(HOST_INCLUDES) tests/fingerprint.cpp -static-libstdc++ -static-libgcc -ldl -o $@
+
+sp16-test: $(OUT)/Echelon-sp16.clap $(OUT)/sp16/Echelon-loadhook.clap $(OUT)/sp16/host $(OUT)/sp16/Echelon-noneon.clap $(OUT)/sp16/fingerprint
 	sp16-check-glibc $(OUT)/Echelon-sp16.clap
 	@if arm-linux-gnueabi-nm -D --undefined-only $(OUT)/Echelon-sp16.clap | grep -qE ' (asin|asinf|ceilf)@'; then \
 	    echo "sp16-test: the plug-in calls asin or ceilf; the folder's corner list runs each tick, and the SP-16's libm is soft-float"; exit 1; fi
 	qemu-arm -cpu cortex-a9 -L /opt/sp16/sysroot $(OUT)/sp16/host $(OUT)/Echelon-sp16.clap $(OUT)/sp16/Echelon-loadhook.clap
+	qemu-arm -cpu cortex-a9 -L /opt/sp16/sysroot $(OUT)/sp16/fingerprint $(OUT)/Echelon-sp16.clap > $(OUT)/sp16/fingerprint-neon.txt
+	qemu-arm -cpu cortex-a9 -L /opt/sp16/sysroot $(OUT)/sp16/fingerprint $(OUT)/sp16/Echelon-noneon.clap > $(OUT)/sp16/fingerprint-scalar.txt
+	@ran=$$(grep -Ec '^[a-z0-9-]+ [0-9a-f]{16}$$' $(OUT)/sp16/fingerprint-neon.txt); want=$$(grep -c '' tests/fingerprint.txt); \
+	    if [ "$$ran" -ne "$$want" ]; then echo "sp16-test: $$ran of $$want fingerprint scenarios ran"; exit 1; fi; \
+	    if ! cmp -s $(OUT)/sp16/fingerprint-neon.txt $(OUT)/sp16/fingerprint-scalar.txt; then \
+	        echo "sp16-test: the NEON path does not give the scalar path's bits:"; \
+	        diff $(OUT)/sp16/fingerprint-scalar.txt $(OUT)/sp16/fingerprint-neon.txt; exit 1; fi; \
+	    echo "sp16-test: the NEON path gives the scalar path's bits in all $$ran fingerprint scenarios"
 
 # The bench and the strand renderer built for the SP-16, for guest instruction counts under qemu-arm
 # (tools/bench-sp16.sh).

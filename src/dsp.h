@@ -8,6 +8,13 @@
 #include <cstdint>
 #include <cstring>
 
+// The SP-16's ARMv7 build smooths Organ's corners four at a time with NEON (neon:: below). -DECHELON_NO_NEON
+// builds it without, for make sp16-test to compare.
+#if defined(__arm__) && defined(__ARM_NEON) && ! defined(__aarch64__) && ! defined(ECHELON_NO_NEON)
+#define ECHELON_NEON32 1
+#include <arm_neon.h>
+#endif
+
 namespace echelon::dsp
 {
 // sin (2 pi t) for t in [0, 1): odd polynomial on a quarter turn (error under 4e-6).
@@ -226,6 +233,111 @@ inline void blamp6JerkSix (float y, float* out)
     out[0] = outer (y), out[1] = middle (1.0f + u), out[2] = inner (u);
     out[3] = inner (y), out[4] = middle (1.0f + y), out[5] = outer (u);
 }
+
+#if ECHELON_NEON32
+// The same residuals for four corners at once, a corner a lane, on ARMv7 NEON. Each lane does the operations of the
+// scalar forms above in the same order (there neither unit fuses a product into its sum: each is rounded), so where the
+// scalar unit rounds to nearest and flushes denormals to zero, as NEON always does, every lane is the scalar form to
+// the bit. The engine takes this path only then (Organ's foldLoop reads the FPSCR; the plug-in sets flush-to-zero for
+// each block). r[k] holds the six steps k, a lane a corner, as the scalar forms' out[k].
+namespace neon
+{
+inline float32x4_t mla (float c, float32x4_t a, float32x4_t t) { return vmlaq_f32 (vdupq_n_f32 (c), a, t); } // c + a t
+inline float32x4_t dup (float c) { return vdupq_n_f32 (c); }
+// blamp6Six's pieces
+inline float32x4_t rampInner (float32x4_t a, float32x4_t aa)
+{
+    float32x4_t t = mla (-1.0f / 8.0f, a, dup (7.0f / 180.0f));
+    t = mla (5.0f / 12.0f, aa, t);
+    t = mla (-0.5f, a, t);
+    return mla (17.0f / 120.0f, a, t);
+}
+inline float32x4_t rampMiddle (float32x4_t a)
+{
+    float32x4_t t = mla (7.0f / 48.0f, a, dup (-11.0f / 720.0f));
+    t = mla (-13.0f / 24.0f, a, t);
+    t = mla (23.0f / 24.0f, a, t);
+    t = mla (-37.0f / 48.0f, a, t);
+    return mla (47.0f / 240.0f, a, t);
+}
+inline float32x4_t rampOuter (float32x4_t t, float32x4_t t4) { return vmulq_f32 (vmulq_f32 (t4, t), dup (-1.0f / 720.0f)); }
+// blamp6CurveSix's
+inline float32x4_t curveInner (float32x4_t a, float32x4_t aa)
+{
+    float32x4_t t = mla (-1.0f / 40.0f, a, dup (7.0f / 1080.0f));
+    t = mla (5.0f / 36.0f, aa, t);
+    t = mla (-0.25f, a, t);
+    t = mla (17.0f / 120.0f, a, t);
+    return vmulq_f32 (a, t);
+}
+inline float32x4_t curveMiddle (float32x4_t a)
+{
+    float32x4_t t = mla (7.0f / 240.0f, a, dup (-11.0f / 4320.0f));
+    t = mla (-13.0f / 96.0f, a, t);
+    t = mla (23.0f / 72.0f, a, t);
+    t = mla (-37.0f / 96.0f, a, t);
+    t = mla (47.0f / 240.0f, a, t);
+    return mla (-13.0f / 1440.0f, a, t);
+}
+inline float32x4_t curveOuter (float32x4_t t2, float32x4_t t4) { return vmulq_f32 (vmulq_f32 (t4, t2), dup (1.0f / 4320.0f)); }
+// blamp6JerkSix's
+inline float32x4_t jerkInner (float32x4_t a, float32x4_t aa)
+{
+    float32x4_t t = mla (-1.0f / 240.0f, a, dup (1.0f / 1080.0f));
+    t = mla (5.0f / 144.0f, aa, t);
+    t = mla (-1.0f / 12.0f, a, t);
+    t = mla (17.0f / 240.0f, a, t);
+    return mla (-23.0f / 1008.0f, aa, t);
+}
+inline float32x4_t jerkMiddle (float32x4_t a)
+{
+    float32x4_t t = mla (7.0f / 1440.0f, a, dup (-11.0f / 30240.0f));
+    t = mla (-13.0f / 480.0f, a, t);
+    t = mla (23.0f / 288.0f, a, t);
+    t = mla (-37.0f / 288.0f, a, t);
+    t = mla (47.0f / 480.0f, a, t);
+    t = mla (-13.0f / 1440.0f, a, t);
+    return mla (-31.0f / 1440.0f, a, t);
+}
+inline float32x4_t jerkOuter (float32x4_t t, float32x4_t t2, float32x4_t t4)
+{
+    return vmulq_f32 (vmulq_f32 (vmulq_f32 (t4, t2), t), dup (-1.0f / 30240.0f));
+}
+// Organ's: k1 blamp6 + (k2 curve + k3 jerk), as the engine sums them, k1 = d1 in, k2 = d2 e2 and k3 = d3 e3. Where
+// blamp6CurveSix negates its piece (steps 0 to 2), k3 jerk - k2 curve instead, the same to the bit (rounding to
+// nearest is symmetric). Out of line and declared pure: GCC 11 gives its ARM NEON builtins no attributes, so its
+// interprocedural analyses take each for a call that may write any memory, and through foldLoop that changed how the
+// engine's other loops compiled. Declared pure, it is seen to write nothing but its result.
+struct Corners
+{
+    float y[4], d1[4], d2[4], d3[4];
+};
+struct Residuals
+{
+    float32x4_t r[6];
+};
+__attribute__ ((noinline, pure)) inline Residuals foldResiduals (const Corners& c, float in, float e2, float e3)
+{
+    Residuals out;
+    float32x4_t (&r)[6] = out.r;
+    const float32x4_t y = vld1q_f32 (c.y), k1 = vmulq_n_f32 (vld1q_f32 (c.d1), in), k2 = vmulq_n_f32 (vld1q_f32 (c.d2), e2),
+                      k3 = vmulq_n_f32 (vld1q_f32 (c.d3), e3);
+    auto sum = [&] (float32x4_t ramp, float32x4_t curve, float32x4_t jerk) { return vmlaq_f32 (vmlaq_f32 (vmulq_f32 (k3, jerk), k2, curve), k1, ramp); };
+    auto less = [&] (float32x4_t ramp, float32x4_t curve, float32x4_t jerk) { return vmlaq_f32 (vmlsq_f32 (vmulq_f32 (k3, jerk), k2, curve), k1, ramp); };
+    {
+        const float32x4_t y2 = vmulq_f32 (y, y), y4 = vmulq_f32 (y2, y2), y1 = vaddq_f32 (dup (1.0f), y);
+        r[0] = less (rampOuter (y, y4), curveOuter (y2, y4), jerkOuter (y, y2, y4));
+        r[3] = sum (rampInner (y, y2), curveInner (y, y2), jerkInner (y, y2));
+        r[4] = sum (rampMiddle (y1), curveMiddle (y1), jerkMiddle (y1));
+    }
+    const float32x4_t u = vsubq_f32 (dup (1.0f), y), u2 = vmulq_f32 (u, u), u4 = vmulq_f32 (u2, u2), u1 = vaddq_f32 (dup (1.0f), u);
+    r[1] = less (rampMiddle (u1), curveMiddle (u1), jerkMiddle (u1));
+    r[2] = less (rampInner (u, u2), curveInner (u, u2), jerkInner (u, u2));
+    r[5] = sum (rampOuter (u, u4), curveOuter (u2, u4), jerkOuter (u, u2, u4));
+    return out;
+}
+} // namespace neon
+#endif
 
 // A half-band filter from twice the rate down to it: two chains of three first-order allpasses (an elliptic design,
 // coefficients 0, 2 and 4 on each sample's even step, 1, 3 and 5 on the last sample's odd one), the output their mean.

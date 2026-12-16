@@ -11,14 +11,16 @@
 > top of the band, which 0.4.3 took off by up to 10 dB, matches a 192 kHz reference within 0.6 dB. That costs: about
 > twice 0.4.3 on those models' busiest patches and 1.34 times on typical on the MPC; on the SP-16 hot Organ's largest
 > callback is 22 % of one at one instruction a cycle, three times 0.4.3's dearest ("Cost"). The six presets on
-> those models changed; Reed Chord and the five others play as before to the bit. No desktop build yet. **Not yet run on the MPC Sample or the SP-16 hardware** (the pages were checked in hdslaveOS's
+> those models changed; Reed Chord and the five others play as before to the bit. 0.4.5 changes no sound: on the
+> SP-16 Organ's corners are worked four at a time with NEON, to the bit, and hot Organ's largest callback falls from
+> 21.8 % of one to 16.3 %; the MPC build is 0.4.4's. No desktop build yet. **Not yet run on the MPC Sample or the SP-16 hardware** (the pages were checked in hdslaveOS's
 > CLAP host and in a DriftOS preview), and not yet judged by ear.
 
 **An eight-oscillator paraphonic synthesizer as a CLAP plug-in for the Akai MPC Sample (and, later, the SP-16 and
 desktops).** It is modelled on the signal flow of Eowave's Quadrantid Swarm: eight oscillators of one model played
 as a stack (Mono) or as eight notes (Chord), a percussion voice, two filters, one VCA, a Drone latch, and a spring
 reverb whose return feeds back into the mixer. Hosts list it as **hdslave Echelon** (id `com.hdslave.echelon`,
-version 0.4.4). The hardware's name appears only in this README; the plug-in's names, presets and texts are its own.
+version 0.4.5). The hardware's name appears only in this README; the plug-in's names, presets and texts are its own.
 Echelon is not made or endorsed by Eowave and contains none of its code or artwork.
 
 The full list of synths and drum machines is [hdslave Synths & Drum Machines](https://github.com/hdslave/hdslave-Synths-and-Drum-Machines).
@@ -586,7 +588,7 @@ misses and stalls are not counted, so the share at one instruction a cycle is a 
 
 | Mode | Average a callback | Largest | Share (average / largest) |
 |---|---|---|---|
-| hot Organ, Mono / Chord | 179,040 / 142,807 | 315,615 / 151,768 | 12.4 / 9.9 %, 21.8 / 10.5 % |
+| hot Organ, Mono / Chord | 155,203 / 138,532 | 235,297 / 149,093 | 10.7 / 9.6 %, 16.3 / 10.3 % |
 | hot Strings, Mono / Chord | 106,950 / 105,705 | 144,455 / 115,672 | 7.4 / 7.3 %, 10.0 / 8.0 % |
 | hot Drone, Mono / Chord | 162,584 / 111,945 | 193,958 / 122,270 | 11.3 / 7.7 %, 13.4 / 8.5 % |
 | hot Reed, Mono / Chord | 94,758 / 93,571 | 105,771 / 99,167 | 6.6 / 6.5 %, 7.3 / 6.9 % |
@@ -594,14 +596,14 @@ misses and stalls are not counted, so the share at one instruction a cycle is a 
 | hot Chiptune, Mono / Chord | 64,961 / 71,457 | 72,307 / 77,403 | 4.5 / 4.9 %, 5.0 / 5.4 % |
 | hot Grain, Mono / Chord | 67,169 / 76,032 | 74,810 / 81,877 | 4.6 / 5.3 %, 5.2 / 5.7 % |
 | hot Noise, Mono / Chord | 59,277 / 72,679 | 67,000 / 79,333 | 4.1 / 5.0 %, 4.6 / 5.5 % |
-| hot sequence | 187,312 | 229,836 | 13.0 %, 15.9 % |
-| feedback: the sixteen hot modes | 62,535 (Noise, Mono; 0.4.3's, not run again)–182,034 (Organ, Mono) | 69,091 (0.4.3's)–**318,550** (Organ, Mono) | 4.3–12.6 %, 4.8–**22.0 %** |
-| typical | 118,618 | 127,068 | 8.2 %, 8.8 % |
+| hot sequence | 162,300 | 190,835 | 11.2 %, 13.2 % |
+| feedback: the sixteen hot modes | 62,535 (Noise, Mono; 0.4.3's, not run again)–165,706 (Drone, Mono) | 69,091 (0.4.3's)–**238,232** (Organ, Mono) | 4.3–11.5 %, 4.8–**16.5 %** |
+| typical | 117,338 | 125,966 | 8.1 %, 8.7 % |
 | stopped | 5,813 | 5,843 | 0.4 % |
 
 On the SP-16 the pages add about 1,480 guest instructions to every callback (0.4.0). Without that, the hot modes are
-2–10 % under 0.2.0 (Reed the most) and typical 5 %, for the same reason; stopped is 3 % over. The first callback, where a patch's values all arrive at once, is counted apart: 119k (typical) to 249k (the hot
-sequence), 17.3 % at most (0.4.3: 89k to 174k, 12.0 %). 0.4.3 against 0.4.1, as on the MPC: hot Noise 56 % less in Mono and 9 % less in
+2–10 % under 0.2.0 (Reed the most) and typical 5 %, for the same reason; stopped is 3 % over. The first callback, where a patch's values all arrive at once, is counted apart: 118k (typical) to 243k (hot Drone
+in Mono), 16.8 % at most (0.4.4: 119k to 249k, the hot sequence, 17.3 %; 0.4.3: 89k to 174k, 12.0 %). 0.4.3 against 0.4.1, as on the MPC: hot Noise 56 % less in Mono and 9 % less in
 Chord, Reed 18 % more in Mono and 7 % in Chord, Drone 11 % and 6 %, the rest within 3.1 %, stopped 6 % more (330
 guest instructions). 0.4.2's review fixes account for 0.2–1.1 % of it, and 0.4.3's glides for 190 guest instructions
 a callback.
@@ -613,6 +615,20 @@ Organ in Chord 1.6, Strings and Drone in Chord 1.3–1.4, typical 1.38 and 1.40.
 pass at once, with Character's envelope and LFO both near the top and a full Spread's upper strands high: a corner
 costs the same wherever it falls, and the corners a step passes grow with Character and pitch (inferred, not
 measured callback by callback).
+
+0.4.5 against 0.4.4, the same sound: on the SP-16, Organ's corners, three residuals each (the ramp, the curve and the
+jerk), are worked four at a time in NEON's four lanes. Each lane does the scalar form's operations in the same order,
+and NEON rounds to nearest and flushes denormals to zero, so a lane gives the scalar bits wherever the scalar unit
+does the same; the build checks the FPSCR at each of Organ's stretches and takes the NEON path only then (the
+plug-in sets flush-to-zero for each block). Hot Organ in Mono costs 13.3 % less on average and 25.4 % less at its
+largest callback (315,615 to 235,297 guest instructions, 21.8 to 16.3 %), with feedback 13.1 and 25.2 % (318,550 to
+238,232); the sequence 13.4 and 17.0 %, Organ in Chord 3.0 and 1.8 % (with feedback 2.9 and 2.8 %), typical 1.1 and
+0.9 %. Compared callback by callback (1,378 a mode: hot Organ, Strings and Drone in Mono and Chord, the sequence,
+typical, and the feedback modes of Organ, Strings, Drone and Reed in Mono), none costs more than in 0.4.4. Strings',
+Drone's and the other models' modes, stopped and the SP-16 pages cost the same to the instruction. Hot Drone in Mono
+is now the dearest on average (162,584), hot Organ in Mono at its largest. Baseline `build/Echelon-sp16.clap` 0.4.4
+SHA-256 `6a574b36…13b1`, 0.4.5 `06da6111…e8e0`. Strings' and Drone's corners need one residual each and keep the
+scalar form. The MPC build is 0.4.4's byte for byte but for the version and the build id.
 
 **The pages.** A frame of each page's paint, as its host paints it. MPC (`tools/bench.sh`, callgrind, a frame every
 40 ms; 72 M cycles of one A55 core between frames):
@@ -717,7 +733,10 @@ devices, only while playing or for 4 seconds after an input: the pages above dra
 
 `./build.sh sanitize` runs them under AddressSanitizer and UBSan. `make sp16 sp16-test` in `sp16-toolchain:gcc11-egl`
 builds the ARMv7-A object (`build/Echelon-sp16.clap`, glibc 2.13 symbols) and runs the host tests on it under
-qemu-arm. Each of five deliberately broken builds (the Drone gate, CC 123 clearing the plates, no rest snap, ramps
+qemu-arm. From 0.4.5 it also builds the same plug-in without its NEON path (`-DECHELON_NO_NEON`, never shipped) and
+runs the 107 fingerprint scenarios on both under qemu-arm as a Cortex-A9: every hash must match. A NEON coefficient
+off (7/181 for 7/180), the NEON residuals added as 0, or each corner given its neighbour lane's residuals each moves
+14 of them; the unchanged copy moves none. Each of five deliberately broken builds (the Drone gate, CC 123 clearing the plates, no rest snap, ramps
 restarted per segment, a tripled Return) fails at least one test or fingerprint scenario, and so does each of
 thirteen that undo one part of the lineage changes (the interval; the filter's saturation, its negative damping, its
 seed, 0.2.0's first saturation level; Phase 1's Return top, no return limiter, a limiter not scaled by the filters, a

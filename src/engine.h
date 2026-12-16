@@ -2130,9 +2130,21 @@ private:
     // that passes it, which a block's edge never changes: the residual's steps past this segment are carried to the
     // next (foldCarry), and the corners passed in the two steps after it are added here to this segment's last steps,
     // from the phase as the next segment will move it. A block of any size therefore gives the same output.
-    template <Model M>
+    // Four: Organ's corners smoothed four at a time (smoothFour), where the FPSCR rounds as NEON does (ARMv7 only).
+    template <Model M, bool Four = false>
     void foldLoop (int s, float* twice, uint32_t n, const float* gs)
     {
+#if ECHELON_NEON32
+        if constexpr (M == Model::organ && ! Four)
+        {
+            // Where the FPSCR flushes denormals to zero and rounds to nearest, as NEON does (the plug-in sets
+            // flush-to-zero for each block), Organ's corners go four at a time.
+            uint32_t fpscr;
+            asm volatile ("vmrs %0, fpscr" : "=r"(fpscr));
+            if ((fpscr & ((1u << 24) | (3u << 22))) == (1u << 24))
+                return foldLoop<M, true> (s, twice, n, gs);
+        }
+#endif
         const float g = foldGain;
         const bool folded = g > 1.0f;
         const float in = 0.5f * inc[s], idt = 1.0f / in;
@@ -2241,12 +2253,32 @@ private:
             for (int k = 0; k < 6; ++k)
                 corr[e.j + 1 + k] += r[k];
         };
-        for (int i = 0; i < own; ++i)
-            smooth (passed[i]);
-        foldCarry[s][0] = corr[steps + 3], foldCarry[s][1] = corr[steps + 4], foldCarry[s][2] = corr[steps + 5];
-        foldCarryAt[s] = frameNow + (int64_t) n;
-        for (int i = own; i < count; ++i)
-            smooth (passed[i]);
+#if ECHELON_NEON32
+        if constexpr (Four)
+        {
+            // Two or more corners four at a time, each the scalar form to the bit; a lone one, or one left, as smooth ().
+            auto smoothAll = [&] (int from, int to) {
+                int i = from;
+                if (to - from >= 2)
+                    i = smoothFour (passed, from, to, list, corr, in, e2, e3);
+                if (i < to)
+                    smooth (passed[i]);
+            };
+            smoothAll (0, own);
+            foldCarry[s][0] = corr[steps + 3], foldCarry[s][1] = corr[steps + 4], foldCarry[s][2] = corr[steps + 5];
+            foldCarryAt[s] = frameNow + (int64_t) n;
+            smoothAll (own, count);
+        }
+        else
+#endif
+        {
+            for (int i = 0; i < own; ++i)
+                smooth (passed[i]);
+            foldCarry[s][0] = corr[steps + 3], foldCarry[s][1] = corr[steps + 4], foldCarry[s][2] = corr[steps + 5];
+            foldCarryAt[s] = frameNow + (int64_t) n;
+            for (int i = own; i < count; ++i)
+                smooth (passed[i]);
+        }
         if (gs != nullptr)
             for (int j = 0; j < steps; ++j)
                 twice[j] += (wave[j] + corr[j + 3]) * gs[j >> 1];
@@ -2254,6 +2286,38 @@ private:
             for (int j = 0; j < steps; ++j)
                 twice[j] += wave[j] + corr[j + 3];
     }
+
+#if ECHELON_NEON32
+    // Organ's smooth () in foldLoop, four corners at a time on NEON (dsp::neon::foldResiduals), each lane to the bit as
+    // smooth () works it out; then each corner's residual is added in its order. It stops with one corner or none left
+    // and returns where, for foldLoop to finish. Out of line, and with no scalar kernel of its own: the translation unit
+    // is at GCC's inline growth limit, and more call sites of the kernels changed what it inlined for Strings. Drone's
+    // and Strings' corners need one residual each, not Organ's three, and keep smooth ().
+    template <typename P>
+    __attribute__ ((noinline)) static int smoothFour (const P* passed, int from, int to, const FoldCorner* list, float* corr, float in, float e2, float e3)
+    {
+        int i = from;
+        for (int c; to - i >= 2; i += c)
+        {
+            c = std::min (4, to - i);
+            dsp::neon::Corners four;
+            for (int l = 0; l < 4; ++l)
+            {
+                const P& e = passed[i + (l < c ? l : c - 1)]; // the last lanes repeat a corner, unused
+                const FoldCorner& fc = list[e.which];
+                four.y[l] = e.y, four.d1[l] = fc.d1, four.d2[l] = fc.d2, four.d3[l] = fc.d3;
+            }
+            const dsp::neon::Residuals r = dsp::neon::foldResiduals (four, in, e2, e3);
+            for (int l = 0; l < c; ++l)
+            {
+                const P& e = passed[i + l];
+                for (int k = 0; k < 6; ++k)
+                    corr[e.j + 1 + k] += r.r[k][l];
+            }
+        }
+        return i;
+    }
+#endif
 
     // At a tick: where the folded wave of this model turns in a turn of its slot, at this fold gain g, and by how much
     // (the slope's turn is -2 s(c) times the wave's slope there, s(c) the folder's slope just under c: +1 for c = 1,
