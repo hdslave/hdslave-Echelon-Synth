@@ -1,12 +1,18 @@
-// Echelon's sound quality, measured (nothing here is judged by ear): aliasing, clicks, zipper noise and DC.
+// Echelon's sound quality, measured (nothing here is judged by ear): aliasing, the top of the band, clicks, zipper noise
+// and DC.
 //   quality            every table
-//   quality alias      one table: alias | clicks | zipper | dc ("quality alias 'Drone Reed'": those models only)
+//   quality alias      one table: alias | top | clicks | zipper | dc ("quality alias 'Drone Reed'": those models only)
 //   quality check      the limits make test holds the fixes to (below)
 // Aliasing: each patch is played at 48 kHz and again at 192 kHz, a reference whose own aliasing lands far above the
 // audible band. Both are measured over the same span of a held note with the same bin width (0.73 Hz), and what the
 // 48 kHz spectrum holds over 20 Hz-20 kHz that the reference does not (a bin more than 10 dB over the reference's
 // loudest bin within two either side) is aliasing: its share of the band's power, in dB, all of it and the part under
 // 6 kHz (where an inharmonic tone is hardest to miss).
+// The top of the band: the same two plays, with F1 a high pass at its lowest (out of the way: as a low pass at 20 kHz
+// it would itself let more through at 48 kHz, where the top of the band lies nearer its cutoff once warped), and the
+// harmonics' power over 10-18 kHz as a share of theirs over 20 Hz-20 kHz, the 48 kHz play's against the reference's, in
+// dB: under 0 the play takes off the top, over 0 it adds there (aliasing that lands by the harmonics counts too). F2's
+// low pass at 20 kHz is still in the path, and may give the 48 kHz play a few tenths of a dB more there.
 // Clicks and zipper noise: a pure sine voice (Organ, Character 0, Spread 0, the spring off) has nothing over 4 kHz, so a
 // high pass there (8th-order Butterworth) shows what an event or a stepped knob adds: its peak in dB under the note's
 // own peak. DC: the mean of a held note against its RMS.
@@ -130,6 +136,34 @@ Alias aliasing (const std::vector<std::pair<uint32_t, float>>& values, int key)
     return { db (alias / total), db (low / total), 20.0 * std::log10 (peak + 1e-30) };
 }
 
+// The top of the band against the reference (above), in dB; NaN where the reference has nothing there.
+double topEndDb (std::vector<std::pair<uint32_t, float>> values, int key)
+{
+    values.push_back ({ ParamId::f1Mode, 1.0f }), values.push_back ({ ParamId::f1Cutoff, 0.0f });
+    const double settle = 1.0;
+    const size_t n48 = 65536, n192 = 262144;
+    const auto note = [key] (Engine& e) { e.noteOn (key, 0.8f); };
+    const auto p = spectrum (play (48000.0, values, { { 0.0, note } }, settle + 1.5), (size_t) (settle * 48000.0), n48);
+    const auto r = spectrum (play (192000.0, values, { { 0.0, note } }, settle + 1.5), (size_t) (settle * 192000.0), n192);
+    const double f0 = 440.0 * std::exp2 ((key - 69) / 12.0), binHz = 48000.0 / (double) n48; // both spectra's bin width
+    auto share = [&] (const std::vector<double>& s) {
+        double top = 0.0, all = 0.0;
+        for (int h = 1; h * f0 < 20000.0; ++h)
+        {
+            const size_t k = (size_t) std::lround (h * f0 / binHz);
+            double sum = 0.0;
+            for (size_t j = k - 3; j <= k + 3; ++j)
+                sum += s[j];
+            all += sum;
+            if (h * f0 >= 10000.0 && h * f0 < 18000.0)
+                top += sum;
+        }
+        return 10.0 * std::log10 ((top + 1e-30) / (all + 1e-30));
+    };
+    const double reference = share (r);
+    return reference < -100.0 ? std::nan ("") : share (p) - reference;
+}
+
 // An 8th-order Butterworth high pass at `hz` (four biquads), applied in place.
 void highPass (std::vector<float>& x, double rate, double hz)
 {
@@ -180,6 +214,26 @@ void aliasTable (const std::string& only)
                 }
 }
 
+// The folder's models (Organ with its slots on the harmonics) at each Character and key.
+void topTable()
+{
+    std::printf ("TOP OF THE BAND (harmonics over 10-18 kHz, dB against the 192 kHz reference: under 0 darker, over 0 brighter)\n");
+    std::printf ("%-9s %-6s %-5s %5s %8s\n", "model", "spread", "char", "key", "top");
+    for (int m : { 0, 1, 2 })
+        for (float c : { 0.0f, 0.5f, 1.0f })
+            for (int key : { 48, 72, 96 })
+            {
+                const float spread = m == 0 ? 1.0f : 0.0f;
+                const double d = topEndDb ({ { ParamId::model, (float) m }, { ParamId::spread, spread }, { ParamId::character, c },
+                                             { ParamId::springMix, 0.0f } },
+                                           key);
+                if (std::isnan (d))
+                    std::printf ("%-9s %-6.2f %-5.2f %5d %8s\n", modelChoices[m], spread, c, key, "none");
+                else
+                    std::printf ("%-9s %-6.2f %-5.2f %5d %8.1f\n", modelChoices[m], spread, c, key, d);
+            }
+}
+
 struct Case
 {
     const char* name;
@@ -208,6 +262,8 @@ std::vector<Case> clickCases()
         { "  (Grain held from the start: its own highs)", { { ParamId::model, 6.0f } }, { on (0.0, 48) } },
         { "Model Organ to Grain while held", {}, { on (0.0, 48), set (0.5, ParamId::model, 6.0f) } },
         { "Play Mode Mono to Chord while held", {}, { on (0.0, 48), set (0.5, ParamId::playMode, 1.0f) } },
+        { "A state loaded again while held (the same values)", {},
+          { on (0.0, 48), Event { 0.5, [] (Engine& e) { e.recalled(), e.settle(); } } } },
         { "Play Mode Mono to Chord while held, a chord with it", {},
           { on (0.0, 48), set (0.5, ParamId::playMode, 1.0f), on (0.5, 48), on (0.5, 52), on (0.5, 55) } },
         { "Key plates latched while a Mono note is held", {},
@@ -338,7 +394,8 @@ void dcTable()
     }
 }
 // `quality check` (make test): the measures 0.4.2's fixes brought down, each against a limit the build before the fix
-// fails (its figure in the comment) and 0.4.2 meets with room. A limit is in dB: the figure must come out under it.
+// fails (its figure in the comment) and 0.4.2 meets with room, and likewise 0.4.3's and 0.4.4's. A limit is in dB: the
+// figure must come out under it.
 int check()
 {
     int checks = 0, failed = 0;
@@ -358,6 +415,7 @@ int check()
     click ("Model Organ to Metal while held", -70.0);           // -48.6
     click ("Model Organ to Grain while held", -70.0);           // -26.4
     click ("Play Mode Mono to Chord while held", -60.0);        // -32.0
+    click ("A state loaded again while held (the same values)", -100.0); // 0.4.3 -130.4; -29.1 when it cleared the filter
     // The chord notes the switch brings start on Chord's slots, not on the Mono stack still fading out (the review of
     // 0.4.2: -25.4 both); what is left is their own onsets.
     click ("Play Mode Mono to Chord while held, a chord with it", -33.0);
@@ -388,10 +446,26 @@ int check()
         expect (std::string ("aliasing, ") + name, low ? a.low : a.all, limit);
     };
     alias ("Noise C5, under 6 kHz", 7, 0.0f, 0.0f, 72, true, -25.0);             // -10.7
-    alias ("Drone Spread 1 C5", 2, 1.0f, 0.0f, 72, false, -50.0);               // -22.3
+    alias ("Drone Spread 1 C5", 2, 1.0f, 0.0f, 72, false, -65.0);               // -22.3, 0.4.3 -57.6, 0.4.4 -77.4
     alias ("Reed Spread 1 C5", 3, 1.0f, 0.0f, 72, false, -50.0);                // -22.3
     alias ("Metal Spread 1 Character 0.5 C5", 4, 1.0f, 0.5f, 72, false, -60.0); // -9.8
     alias ("Grain Spread 1 C7", 6, 1.0f, 0.0f, 96, false, -60.0);               // -40.0
+    // 0.4.4: the folder at twice the rate, its corners band-limited.
+    alias ("Organ Character 1 C7", 0, 0.0f, 1.0f, 96, false, -60.0);            // 0.4.3 -35.4
+    alias ("Organ Spread 1 Character 0.5 C7", 0, 1.0f, 0.5f, 96, false, -45.0); // 0.4.3 -5.1
+    alias ("Strings Character 0.5 C3", 1, 0.0f, 0.5f, 48, false, -90.0);        // 0.4.3 -33.3
+    // At Character 0.5 the folded saw has no step at the turn (fold (4) is 0); these two keep the step's smoothing.
+    alias ("Strings C5", 1, 0.0f, 0.0f, 72, false, -70.0);                      // 0.4.3 -52.7, 0.4.4 -83.1
+    alias ("Strings Character 1 C5", 1, 0.0f, 1.0f, 72, false, -65.0);          // 0.4.3 -25.1, 0.4.4 -78.5
+    alias ("Strings Spread 1 Character 0.5 C7", 1, 1.0f, 0.5f, 96, false, -45.0); // 0.4.3 -2.8
+    alias ("Drone Spread 1 Character 1 C7", 2, 1.0f, 1.0f, 96, false, -60.0);   // 0.4.3 -4.7
+    // ... and as bright as the reference at the top of the band (0.4.3 smoothed it off at Character 0).
+    auto top = [&] (const char* name, int model, float spread, int key, double limit) {
+        const double d = topEndDb ({ { ParamId::model, (float) model }, { ParamId::spread, spread }, { ParamId::character, 0.0f }, { ParamId::springMix, 0.0f } }, key);
+        expect (std::string ("top of the band off the reference, ") + name, std::isnan (d) ? 1e9 : std::fabs (d), limit);
+    };
+    top ("Strings C3", 1, 0.0f, 48, 0.5);                                       // 0.4.3 -6.2, 0.4.4 +0.2
+    top ("Drone C3", 2, 0.0f, 48, 0.5);                                         // 0.4.3 -3.6, 0.4.4 +0.1
     std::printf ("quality: %d checks, %d failed\n", checks, failed);
     return failed == 0 ? 0 : 1;
 }
@@ -404,6 +478,8 @@ int main (int argc, char** argv)
         return check();
     if (only.empty() || only == "alias")
         aliasTable (argc > 2 ? argv[2] : ""); // quality alias [MODELS]: only the models named, e.g. "Drone Reed"
+    if (only.empty() || only == "top")
+        topTable();
     if (only.empty() || only == "clicks")
         clickTable();
     if (only.empty() || only == "zipper")

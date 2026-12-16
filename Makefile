@@ -150,6 +150,8 @@ $(OUT)/sp16/host: tests/host.cpp tests/harness.h tests/png.h src/melodee_screen.
 
 sp16-test: $(OUT)/Echelon-sp16.clap $(OUT)/sp16/Echelon-loadhook.clap $(OUT)/sp16/host
 	sp16-check-glibc $(OUT)/Echelon-sp16.clap
+	@if arm-linux-gnueabi-nm -D --undefined-only $(OUT)/Echelon-sp16.clap | grep -qE ' (asin|asinf|ceilf)@'; then \
+	    echo "sp16-test: the plug-in calls asin or ceilf; the folder's corner list runs each tick, and the SP-16's libm is soft-float"; exit 1; fi
 	qemu-arm -cpu cortex-a9 -L /opt/sp16/sysroot $(OUT)/sp16/host $(OUT)/Echelon-sp16.clap $(OUT)/sp16/Echelon-loadhook.clap
 
 # The bench and the strand renderer built for the SP-16, for guest instruction counts under qemu-arm

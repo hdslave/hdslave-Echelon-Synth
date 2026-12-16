@@ -35,9 +35,18 @@ constexpr float slotAttackSeconds = 0.002f, stealSeconds = 0.003f;
 // Mode crosses from one output to the other over filterBlendSeconds. Both fades are S-shaped (smoothstep).
 constexpr float switchSeconds = 0.002f, filterBlendSeconds = 0.003f, topRampSeconds = 0.001f, pitchKnobSeconds = 0.003f;
 // A slot fades out between topFadeLowHz and topFadeHighHz (both brought under 0.42 of the rate at low rates) instead of
-// playing on at 0.45 of the rate, where it only folds back into the band. A triangle's corners are band-limited
+// playing on at 0.45 of the rate, where it only folds back into the band. Reed's triangles' corners are band-limited
 // (two-point polyBLAMP) on slots over cornerLowHz, fully from cornerHighHz; under it the triangles are as they were.
 constexpr float topFadeLowHz = 15000.0f, topFadeHighHz = 19000.0f, cornerLowHz = 1000.0f, cornerHighHz = 2000.0f;
+// The folder (0.4.4, Organ, Strings and Drone; Reed keeps first-order antiderivative anti-aliasing): it reflects the
+// slot's wave times the fold gain at every odd number, so the output's slope turns there (a corner). These three models
+// run at twice the rate, in steps of half a sample, and a half-band filter brings their sum back to the rate. Where the
+// crossings fall in a turn depends only on the fold gain and the wave, so each tick lists them (foldCorners), and each
+// corner a slot passes adds the six-point residual of that turn (dsp::blamp6) to the six steps around it: the corners
+// are band-limited as an oscillator's steps are (the kernel takes 0.6 dB off corner content at 20 kHz at 48 kHz, 0.8 dB
+// at 44.1 kHz). Organ's sine also bends there, so its second and third derivatives' turns are smoothed too. Drone's own
+// two corners join the list, and Strings' saw steps with the same kernel's step residual, from fold (g) to -fold (g).
+constexpr int foldCornerMax = 14; // fold gains up to 7: crossings of 1, 3 and 5 either way, twice a turn, and Drone's two
 
 // Spread on Organ and Strings: the slots' pitch ratios at full Spread are harmonics 1-8. The six other models take
 // one interval between neighbours instead (L1, spreadIsInterval in params.h).
@@ -210,7 +219,7 @@ public:
         f1CutoffNow = knob[ParamId::f1Cutoff], f2CutoffNow = knob[ParamId::f2Cutoff];
         tuneNow = knob[ParamId::tune], spreadNow = knob[ParamId::spread];
         f1Blending = false, f1Blend = f1HighPass ? 1.0f : 0.0f;
-        finishSwitch();
+        finishSwitch (! unheard());
         snapDue = true;
         controlDue = true;
     }
@@ -682,7 +691,7 @@ private:
     Switch switching = Switch::none;
     float switchGain = 1.0f, switchStep = 0.0f;
     float phase[slotCount] {}, phaseB[slotCount] {}, inc[slotCount] {}, incB[slotCount] {};
-    float invInc[slotCount] {}, invIncB[slotCount] {}; // Strings, Chiptune, Drone, Reed: 1 / inc, for the band-limited steps
+    float invInc[slotCount] {}, invIncB[slotCount] {}; // Chiptune, Reed: 1 / inc, for the band-limited steps (the folder works out its own)
     float topGain[slotCount] {}, cornerWeight[slotCount] {};
     // The top fade's gain as it plays, ramping to topGain over topRampSeconds. A slot is left out only when its gain
     // is 0 and has got there, decided at a control tick, so where the host's blocks split decides nothing.
@@ -697,7 +706,22 @@ private:
     float pwmWidth[slotCount] {}, pwmDc[slotCount] {}; // Chiptune: each pulse's width and the mean it would have
     float grainPhase[slotCount] {}, grainInc[slotCount] {};
     float foldPrevU[slotCount] {}, foldPrevF[slotCount] {}, foldPrevX[slotCount] {};
+    // The folder's corner residuals on the three steps after a slot's last segment, and the frame they start at; a
+    // slot rendered at any other frame drops them.
+    float foldCarry[slotCount][3] {};
+    int64_t foldCarryAt[slotCount] {};
     float foldGain = 1.0f, fmIndex = 0.0f, modPhase = 0.0f, modInc = 0.0f;
+    dsp::HalfBandDown down; // brings the folder's steps at twice the rate back to it
+    struct FoldCorner
+    {
+        float at, d1, d2, d3; // the place in a turn, and the turns of the slope, the curve and its change, in turns
+    };
+    // The list three times over (a turn earlier, as listed, a turn later), so a window of three steps either side of
+    // any phase reads it in order; then an end mark past every window.
+    FoldCorner foldCorners[3 * foldCornerMax + 1] { { 4.0f, 0.0f, 0.0f, 0.0f } };
+    int foldCornerCount = 0;
+    float foldTop = 1.0f, foldCornersGain = -1.0f; // fold (g): Strings' saw steps from it to -fold (g); the gain listed
+    Model foldCornersModel = Model::organ;
     int noisePlace[slotCount] {}; // Noise: where each slot's register is in its sequence, and how far into that step
     float noiseSteps[slotCount] {}, noiseStepInc[slotCount] {}, noiseInvInc[slotCount] {};
     float comb[combSize] {};
@@ -940,9 +964,11 @@ private:
         else if ((modelKnob() != built || chordMode() != chordBuilt) && (switching == Switch::none || switching == Switch::in))
             switching = Switch::out;
     }
-    __attribute__ ((noinline)) void finishSwitch()
+    // The folding models run at twice the rate, through the half-band filter.
+    static bool twiceRateModel (Model m) { return m == Model::organ || m == Model::strings || m == Model::drone; }
+    __attribute__ ((noinline)) void finishSwitch (bool heard = false)
     {
-        applySwitch();
+        applySwitch (heard);
         switching = Switch::none, switchGain = 1.0f;
     }
     // The cutoff knobs glide as the levels do (a stepped knob rings a resonant filter at each step), and so do Tune and
@@ -962,17 +988,24 @@ private:
         else if (switching == Switch::waiting)
             applySwitch(), switching = Switch::in;
     }
-    __attribute__ ((noinline)) void applySwitch()
+    __attribute__ ((noinline)) void applySwitch (bool heard = false)
     {
         const Model next = modelKnob();
+        const bool wasTwice = twiceRateModel (built);
         if (next != built)
         {
             built = next;
             // Nothing of the last model carries over: the short delay's history and the folder's memory start clean.
             std::memset (comb, 0, sizeof (comb));
             for (int s = 0; s < slotCount; ++s)
-                foldPrevU[s] = foldPrevF[s] = foldPrevX[s] = 0.0f;
+                foldPrevU[s] = foldPrevF[s] = foldPrevX[s] = 0.0f, foldCarryAt[s] = -1;
         }
+        // Where nothing is heard (a switch faded out, or the voice silent) the half-band filter starts clean: it would ring
+        // on the slots it was fed stopping at once, and the fade in would bring that up. A state or preset loaded over a
+        // sounding voice changes it at once (settle): the filter keeps its state then, so it joins the two as smoothly as
+        // the change itself allows, unless it was not running (a model at the rate), when that state is old.
+        if (! heard || ! wasTwice)
+            down.clear();
         chordBuilt = chordMode();
         if (chordBuilt)
             for (int s = 0; s < slotCount; ++s)
@@ -1171,6 +1204,7 @@ private:
         phase[s] = (float) s * 0.03f; // close starting phases: a unison stack starts near full level
         phaseB[s] = phase[s] + 0.1f;
         foldPrevU[s] = foldPrevF[s] = foldPrevX[s] = 0.0f;
+        foldCarryAt[s] = -1;
         noisePlace[s] = noiseTable.place[1u + (uint32_t) s * 15u]; // the register's seed, 1 + 15 s
         noiseSteps[s] = 0.0f;
         const float g = (float) s * grainPhaseStep;
@@ -1763,6 +1797,8 @@ private:
         // Fold (Organ, Strings, Drone, Reed), FM depth (Metal), PWM depth (Chiptune) or short delay (Grain, Noise).
         const float c = character();
         foldGain = 1.0f + 6.0f * c;
+        if (built == Model::organ || built == Model::strings || built == Model::drone)
+            listFoldCorners();
         fmIndex = 1.2f * c;
         combMix = std::min (1.0f, c * 5.0f);
         if (built == Model::chiptune)
@@ -1942,6 +1978,12 @@ private:
         }
         for (uint32_t i = 0; i < n; ++i)
             out[i] = 0.0f;
+        // Organ, Strings and Drone: their slots add into steps at twice the rate, brought back to it after.
+        const bool twiceRate = twiceRateModel (built);
+        float twice[2 * tickFrames];
+        if (twiceRate)
+            for (uint32_t i = 0; i < 2 * n; ++i)
+                twice[i] = 0.0f;
         float top[tickFrames];
         // One loop a model (the model chosen once a slot, not each sample).
         for (int s = 0; s < slotCount; ++s)
@@ -1967,9 +2009,9 @@ private:
             topNow[s] = tn;
             switch (built)
             {
-                case Model::organ: slotLoop<Model::organ> (s, out, n, mod, gs); break;
-                case Model::strings: slotLoop<Model::strings> (s, out, n, mod, gs); break;
-                case Model::drone: slotLoop<Model::drone> (s, out, n, mod, gs); break;
+                case Model::organ: foldLoop<Model::organ> (s, twice, n, gs); break;
+                case Model::strings: foldLoop<Model::strings> (s, twice, n, gs); break;
+                case Model::drone: foldLoop<Model::drone> (s, twice, n, gs); break;
                 case Model::reed: slotLoop<Model::reed> (s, out, n, mod, gs); break;
                 case Model::metal: slotLoop<Model::metal> (s, out, n, mod, gs); break;
                 case Model::chiptune: slotLoop<Model::chiptune> (s, out, n, mod, gs); break;
@@ -1977,6 +2019,8 @@ private:
                 case Model::noise: slotLoop<Model::noise> (s, out, n, mod, gs); break;
             }
         }
+        if (twiceRate)
+            down.run (twice, out, n);
         if (built == Model::noise || built == Model::grain)
             shortDelay (out, n);
         const float norm = oscNorm;
@@ -2007,12 +2051,9 @@ private:
         for (uint32_t i = 0; i < n; ++i)
         {
             float x;
-            if constexpr (M == Model::organ || M == Model::reed)
+            if constexpr (M == Model::reed)
             {
                 float raw;
-                if constexpr (M == Model::organ)
-                    raw = dsp::sinTurns (p);
-                else
                 {
                     // Reed: a pair of triangles 14 cents apart.
                     const float ta = p < 0.5f ? 4.0f * p - 1.0f : 3.0f - 4.0f * p;
@@ -2036,15 +2077,6 @@ private:
                 else
                     x = dsp::fold (0.5f * (u + foldPrevU[s])).tri;
                 foldPrevU[s] = u, foldPrevF[s] = f.integral, foldPrevX[s] = raw;
-            }
-            else if constexpr (M == Model::strings) // a band-limited saw (PolyBLEP), then the folder
-                x = folded (s, 2.0f * p - 1.0f - polyBlep (p, in, idt), g);
-            else if constexpr (M == Model::drone) // a triangle, then the folder
-            {
-                float tri = p < 0.5f ? 4.0f * p - 1.0f : 3.0f - 4.0f * p;
-                if (cw > 0.0f) // a fast slot: the corners band-limited
-                    tri += cw * 8.0f * in * corners (p, in, idt);
-                x = folded (s, tri, g);
             }
             else if constexpr (M == Model::chiptune)
             {
@@ -2088,22 +2120,212 @@ private:
         phase[s] = p, phaseB[s] = pb, grainPhase[s] = gp;
     }
 
-    // The folder with first-order antiderivative anti-aliasing, as Organ and Reed run it (Strings, Drone).
-    inline float folded (int s, float raw, float g)
+    // One slot of Organ, Strings or Drone over a segment, in steps of half a sample: 2n steps added into twice (times
+    // its Chord gains when gs is given, each held over both steps of its sample). The folded wave and the corners'
+    // residuals.
+    // A folding model's slot at twice the rate. Each step, the wave as it folds; and as the phase moves on to the next
+    // step, every corner it passes, smoothed onto the six steps around it with the six-point residuals (the turn of the
+    // slope; on Organ's sine the turns of its second and third derivatives too; on Strings the saw's step at each
+    // turn). So the work follows the corners passed, not the steps. Where a corner lies is worked out from the phase
+    // that passes it, which a block's edge never changes: the residual's steps past this segment are carried to the
+    // next (foldCarry), and the corners passed in the two steps after it are added here to this segment's last steps,
+    // from the phase as the next segment will move it. A block of any size therefore gives the same output.
+    template <Model M>
+    void foldLoop (int s, float* twice, uint32_t n, const float* gs)
     {
-        const float u = g * raw;
-        const dsp::Fold f = dsp::fold (u);
-        const float du = u - foldPrevU[s];
-        float x;
-        if (g <= 1.0f)
-            x = 0.5f * (raw + foldPrevX[s]);
-        else if (du > 1.0e-3f || du < -1.0e-3f)
-            x = (f.integral - foldPrevF[s]) / du;
+        const float g = foldGain;
+        const bool folded = g > 1.0f;
+        const float in = 0.5f * inc[s], idt = 1.0f / in;
+        const int steps = (int) (2 * n);
+        const int m = foldCornerCount;
+        const FoldCorner* list = foldCorners + m; // as listed, each at its place in [0, 1); list[m] lies past 1
+        // The corners passed, in order: after step j, y of a step before step j + 1 (which = -1: Strings' saw step).
+        // A step moves the phase under half a turn (setSlotHz), so it passes each corner and the saw's step once at most.
+        struct Passed
+        {
+            float y;
+            int16_t j, which;
+        };
+        Passed passed[(2 * tickFrames + 2) * (foldCornerMax + 1)];
+        int count = 0;
+        // ci is the first corner past p, and stop the next corner's place or the turn's, whichever comes first.
+        auto move = [&] (float& p, int& ci, float& stop, int j) {
+            const float q = p + in;
+            if (q < stop)
+            {
+                p = q;
+                return;
+            }
+            if (q < 1.0f)
+            {
+                for (; list[ci].at <= q; ++ci)
+                    passed[count++] = { (q - list[ci].at) * idt, (int16_t) j, (int16_t) ci };
+                p = q;
+            }
+            else
+            {
+                for (; ci < m; ++ci)
+                    passed[count++] = { (q - list[ci].at) * idt, (int16_t) j, (int16_t) ci };
+                p = q - 1.0f; // exact: q is in [1, 2)
+                if constexpr (M == Model::strings)
+                    passed[count++] = { p * idt, (int16_t) j, (int16_t) -1 };
+                for (ci = 0; list[ci].at <= p; ++ci)
+                    passed[count++] = { (p - list[ci].at) * idt, (int16_t) j, (int16_t) ci };
+            }
+            stop = std::min (list[ci].at, 1.0f);
+        };
+        float p = phase[s];
+        int ci = 0;
+        while (list[ci].at <= p)
+            ++ci;
+        float stop = std::min (list[ci].at, 1.0f);
+        float wave[2 * tickFrames];
+        for (int j = 0; j < steps; ++j)
+        {
+            float y;
+            if constexpr (M == Model::organ)
+            {
+                // A sine. At no fold the folder is the identity, and the sine has no corners.
+                const float raw = dsp::sinTurns (p);
+                y = folded ? dsp::foldTri (g * raw) : raw;
+            }
+            else if constexpr (M == Model::strings)
+            {
+                const float saw = 2.0f * p - 1.0f; // a saw; its step at each turn is smoothed with the corners
+                y = folded ? dsp::foldTri (g * saw) : saw;
+            }
+            else
+            {
+                const float tri = p < 0.5f ? 4.0f * p - 1.0f : 3.0f - 4.0f * p; // a triangle; its corners are listed
+                y = folded ? dsp::foldTri (g * tri) : tri;
+            }
+            wave[j] = y;
+            move (p, ci, stop, j);
+        }
+        phase[s] = p;
+        const int own = count;
+        move (p, ci, stop, steps), move (p, ci, stop, steps + 1); // the next segment's first two steps: here only on this one's last
+
+        // The residuals, step j at corr[j + 3]: from three steps before the segment (already heard, thrown away) to
+        // five after it.
+        float corr[2 * tickFrames + 9] {};
+        if (foldCarryAt[s] == frameNow)
+            corr[3] = foldCarry[s][0], corr[4] = foldCarry[s][1], corr[5] = foldCarry[s][2];
+        const float e2 = in * in, e3 = e2 * in, jump = -2.0f * foldTop; // Strings: from fold (g) to -fold (g)
+        auto smooth = [&] (const Passed& e) {
+            float r[6];
+            if constexpr (M == Model::strings)
+                if (e.which < 0)
+                {
+                    dsp::blep6Six (e.y, r);
+                    for (int k = 0; k < 6; ++k)
+                        corr[e.j + 1 + k] += r[k] * jump;
+                    return;
+                }
+            const FoldCorner& c = list[e.which];
+            if constexpr (M == Model::organ)
+            {
+                float ramp[6], curve[6], jerk[6];
+                dsp::blamp6Six (e.y, ramp), dsp::blamp6CurveSix (e.y, curve), dsp::blamp6JerkSix (e.y, jerk);
+                const float k1 = c.d1 * in, k2 = c.d2 * e2, k3 = c.d3 * e3;
+                for (int k = 0; k < 6; ++k)
+                    r[k] = k1 * ramp[k] + (k2 * curve[k] + k3 * jerk[k]);
+            }
+            else
+            {
+                dsp::blamp6Six (e.y, r);
+                const float k1 = c.d1 * in;
+                for (int k = 0; k < 6; ++k)
+                    r[k] *= k1;
+            }
+            for (int k = 0; k < 6; ++k)
+                corr[e.j + 1 + k] += r[k];
+        };
+        for (int i = 0; i < own; ++i)
+            smooth (passed[i]);
+        foldCarry[s][0] = corr[steps + 3], foldCarry[s][1] = corr[steps + 4], foldCarry[s][2] = corr[steps + 5];
+        foldCarryAt[s] = frameNow + (int64_t) n;
+        for (int i = own; i < count; ++i)
+            smooth (passed[i]);
+        if (gs != nullptr)
+            for (int j = 0; j < steps; ++j)
+                twice[j] += (wave[j] + corr[j + 3]) * gs[j >> 1];
         else
-            x = dsp::fold (0.5f * (u + foldPrevU[s])).tri;
-        foldPrevU[s] = u, foldPrevF[s] = f.integral, foldPrevX[s] = raw;
-        return x;
+            for (int j = 0; j < steps; ++j)
+                twice[j] += wave[j] + corr[j + 3];
     }
+
+    // At a tick: where the folded wave of this model turns in a turn of its slot, at this fold gain g, and by how much
+    // (the slope's turn is -2 s(c) times the wave's slope there, s(c) the folder's slope just under c: +1 for c = 1,
+    // 5, ..., -1 for c = 3, 7, ... and -1, -5, ...). Organ's sine g sin (2 pi t) crosses c at asin (c / g) / 2 pi
+    // rising and half a turn less that falling, at a slope of 2 pi sqrt (g^2 - c^2); there its second derivative
+    // turns by 8 pi^2 c s(c) rising (the opposite falling) and its third by -4 pi^2 times the slope's. Strings' saw
+    // g (2t - 1) crosses at (c / g + 1) / 2, at a slope of 2g. Drone's triangle crosses at (c / g + 1) / 4 rising and
+    // one less that falling, at a slope of 4g; its own corners turn by 8g s(g) at 0 and -8g s(g) at a half turn.
+    __attribute__ ((noinline)) void listFoldCorners()
+    {
+        const float g = foldGain;
+        if (g == foldCornersGain && built == foldCornersModel)
+            return;
+        foldCornersGain = g, foldCornersModel = built;
+        int odd = 0; // 1, 3, ... under g: how many (no libm here: this runs each tick that g moves)
+        if (g > 1.0f)
+        {
+            const float h = (g - 1.0f) * 0.5f;
+            odd = (int) h;
+            odd += (float) odd < h ? 1 : 0;
+        }
+        auto slopeUnder = [] (int c) { return (c % 4 + 4) % 4 == 1 ? 1.0f : -1.0f; };
+        FoldCorner list[foldCornerMax];
+        int m = 0;
+        if (built == Model::organ)
+        {
+            float at[3], d1[3], d2[3];
+            for (int i = 0; i < odd; ++i)
+            {
+                const int c = 2 * i + 1;
+                const float r = std::sqrt ((g - (float) c) * (g + (float) c)); // an instruction, not a call
+                at[i] = dsp::asinTurns ((float) c / g);
+                d1[i] = -2.0f * slopeUnder (c) * 6.2831853f * r;
+                d2[i] = 78.956835f * (float) c * slopeUnder (c);
+            }
+            // Rising through 1, 3, 5 and falling through 5, 3, 1; half a turn on, the same negated (the folded sine
+            // is odd about a half turn): falling through -1, -3, -5 and rising through -5, -3, -1.
+            for (int i = 0; i < odd; ++i)
+                list[m++] = { at[i], d1[i], d2[i], -39.478418f * d1[i] };
+            for (int i = odd - 1; i >= 0; --i)
+                list[m++] = { 0.5f - at[i], d1[i], -d2[i], -39.478418f * d1[i] };
+            for (int i = 0; i < odd; ++i)
+                list[m++] = { 0.5f + at[i], -d1[i], -d2[i], 39.478418f * d1[i] };
+            for (int i = odd - 1; i >= 0; --i)
+                list[m++] = { 1.0f - at[i], -d1[i], d2[i], 39.478418f * d1[i] };
+        }
+        else if (built == Model::strings)
+        {
+            for (int c = -(2 * odd - 1); c <= 2 * odd - 1 && odd > 0; c += 2)
+                list[m++] = { 0.5f * ((float) c / g + 1.0f), -4.0f * g * slopeUnder (c), 0.0f, 0.0f };
+            foldTop = dsp::fold (g).tri;
+        }
+        else
+        {
+            const float top = 8.0f * g * (odd % 2 == 0 ? 1.0f : -1.0f); // s(g): the folder's slope just under g
+            list[m++] = { 0.0f, top, 0.0f, 0.0f };
+            for (int c = -(2 * odd - 1); c <= 2 * odd - 1 && odd > 0; c += 2)
+                list[m++] = { 0.25f * ((float) c / g + 1.0f), -8.0f * g * slopeUnder (c), 0.0f, 0.0f };
+            list[m++] = { 0.5f, -top, 0.0f, 0.0f };
+            for (int c = 2 * odd - 1; c >= -(2 * odd - 1) && odd > 0; c -= 2)
+                list[m++] = { 1.0f - 0.25f * ((float) c / g + 1.0f), -8.0f * g * slopeUnder (c), 0.0f, 0.0f };
+        }
+        for (int copy = 0; copy < 3; ++copy)
+            for (int i = 0; i < m; ++i)
+            {
+                foldCorners[copy * m + i] = list[i];
+                foldCorners[copy * m + i].at += (float) (copy - 1);
+            }
+        foldCorners[3 * m] = { 4.0f, 0.0f, 0.0f, 0.0f };
+        foldCornerCount = m;
+    }
+
     // A triangle's two corners (its slope turning by +8 at t = 0 and by -8 at t = 0.5, in turns) smoothed over a sample
     // either side: two-point polyBLAMP, (1 - |d|)^3 / 6 of the slope's turn a sample, d samples from the corner. Times
     // 8 dt (the turn a sample), added to the triangle.
@@ -2279,7 +2501,7 @@ private:
         // running earlier in the tick): their state stands still.
         float osc[tickFrames];
         if (idle && oscRestTick)
-            std::memset (osc, 0, sizeof (osc));
+            std::memset (osc, 0, sizeof (osc)), down.clear();
         else
             renderOscillators (osc, n);
         const Smoothed sOsc = smooth[smoothOsc], sPerc = smooth[smoothPerc], sDry = smooth[smoothDry], sWet = smooth[smoothWet],

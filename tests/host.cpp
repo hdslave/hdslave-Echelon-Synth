@@ -312,23 +312,40 @@ std::vector<Event> busyEvents()
     return e;
 }
 
+// 0.4.4: the folder's models at twice the rate, with their half-band filter, through Play Mode and Model switches
+// while they sound, Character and Spread moving, and a high note.
+std::vector<Event> folderEvents()
+{
+    // Strings, a legato line whose Spread moves while it sounds; a chord, into Drone and up to Character 1; Mono again,
+    // a high note through Drone into Organ, out to Reed (no half-band filter) and back into Organ while it sounds.
+    return { param (0, id::model, 1), param (0, id::character, 0.7), param (0, id::spread, 0.5), on (0, 48), on (3001, 60),
+             param (6003, id::spread, 0.9), param (10007, id::playMode, 1), on (12003, 52), on (12003, 59), param (18001, id::model, 2),
+             param (22005, id::character, 1.0), param (26003, id::spread, 1.0), off (30001, 52), off (30001, 59),
+             param (31001, id::playMode, 0), on (32003, 96), param (36001, id::model, 0), param (39001, id::character, 0.3),
+             param (40501, id::model, 3), param (44003, id::model, 0), off (47001, 96) };
+}
+
 void testBlockSizes()
 {
     testName = "block sizes";
-    const auto events = busyEvents();
-    uint64_t first = 0;
-    for (uint32_t block : { 128u, 1u, 37u, 64u, 4096u })
+    for (int passage = 0; passage < 2; ++passage)
     {
-        Host host;
-        Instance p (library, &host.clap);
-        p.activate (48000.0, block);
-        clearOut();
-        p.render (110000, block, events, L, R);
-        const uint64_t h = hashOf (L, R);
-        if (block == 128)
-            first = h, check (finite (L) && finite (R) && peakOf (L) > 0.05f, "the passage sounds");
-        else
-            check (h == first, "block %u gives the same output as 128", block);
+        const auto events = passage == 0 ? busyEvents() : folderEvents();
+        const uint32_t frames = passage == 0 ? 110000 : 50000;
+        uint64_t first = 0;
+        for (uint32_t block : { 128u, 1u, 37u, 64u, 4096u })
+        {
+            Host host;
+            Instance p (library, &host.clap);
+            p.activate (48000.0, block);
+            clearOut();
+            p.render (frames, block, events, L, R);
+            const uint64_t h = hashOf (L, R);
+            if (block == 128)
+                first = h, check (finite (L) && finite (R) && peakOf (L) > 0.05f, "passage %d sounds", passage);
+            else
+                check (h == first, "passage %d: block %u gives the same output as 128", passage, block);
+        }
     }
 }
 

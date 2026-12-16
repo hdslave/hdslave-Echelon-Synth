@@ -5,14 +5,20 @@
 > Copy, Paste, Undo and Ping without Shift+Push. 0.4.2 cleans the sound where it measured dirty: clicks when a switch
 > or a knob jumps, zipper noise, aliasing near the top and Noise's offset ("Sound quality"). Ten of the twelve presets,
 > Init and Reed Chord among them, play as before to the bit; Noise Comb and Drone Fifths changed. 0.4.3 glides Tune
-> and Spread over 3 ms, so a jump in either no longer clicks; no preset or fingerprint scenario changed. No desktop build yet. **Not yet run on the MPC Sample or the SP-16 hardware** (the pages were checked in hdslaveOS's
+> and Spread over 3 ms, so a jump in either no longer clicks; no preset or fingerprint scenario changed. 0.4.4 runs
+> the folding models (Organ, Strings, Drone) at twice the rate, each fold's corner band-limited, and a half-band filter
+> brings them back: at full Spread, Character 0.5–1 and C7 their aliasing falls from −3 to −19 dB of the band to −57 to −85 dB, and the
+> top of the band, which 0.4.3 took off by up to 10 dB, matches a 192 kHz reference within 0.6 dB. That costs: about
+> twice 0.4.3 on those models' busiest patches and 1.34 times on typical on the MPC; on the SP-16 hot Organ's largest
+> callback is 22 % of one at one instruction a cycle, three times 0.4.3's dearest ("Cost"). The six presets on
+> those models changed; Reed Chord and the five others play as before to the bit. No desktop build yet. **Not yet run on the MPC Sample or the SP-16 hardware** (the pages were checked in hdslaveOS's
 > CLAP host and in a DriftOS preview), and not yet judged by ear.
 
 **An eight-oscillator paraphonic synthesizer as a CLAP plug-in for the Akai MPC Sample (and, later, the SP-16 and
 desktops).** It is modelled on the signal flow of Eowave's Quadrantid Swarm: eight oscillators of one model played
 as a stack (Mono) or as eight notes (Chord), a percussion voice, two filters, one VCA, a Drone latch, and a spring
 reverb whose return feeds back into the mixer. Hosts list it as **hdslave Echelon** (id `com.hdslave.echelon`,
-version 0.4.3). The hardware's name appears only in this README; the plug-in's names, presets and texts are its own.
+version 0.4.4). The hardware's name appears only in this README; the plug-in's names, presets and texts are its own.
 Echelon is not made or endorsed by Eowave and contains none of its code or artwork.
 
 The full list of synths and drum machines is [hdslave Synths & Drum Machines](https://github.com/hdslave/hdslave-Synths-and-Drum-Machines).
@@ -45,9 +51,9 @@ draws it (its prose gives the other order; the plan follows the diagram).
 ## What it plays (0.3.0)
 
 - **Models**, all eight, each eight oscillators (Reed's eight pairs):
-  - **Organ**: sines, folded with anti-aliasing (first-order antiderivative).
-  - **Strings**: band-limited saws (two-sample PolyBLEP), folded the same way.
-  - **Drone**: triangles, folded the same way.
+  - **Organ**: sines, folded, at twice the rate with each fold's corner band-limited (0.4.4; "Sound quality").
+  - **Strings**: saws, folded the same way, the saw's own step band-limited with the same smoothing.
+  - **Drone**: triangles, folded the same way, their own corners with the folds'.
   - **Reed**: a pair of triangles 14 cents apart (7 either side of the note), folded.
   - **Metal**: FM from one shared modulator at √2 of the root.
   - **Chiptune**: band-limited pulses (PolyBLEP at both edges). Each pulse's width swings round 50 % on a slow
@@ -331,22 +337,24 @@ at Init, spring off, 0.5–1.5 s (`build/unit levels`). Before trimming, Strings
 | | Organ | Strings | Drone | Reed | Metal | Chiptune | Grain | Noise |
 |---|---|---|---|---|---|---|---|---|
 | Chord | −14.4 | −13.4 | −13.4 | −13.6 | −11.9 | −13.2 | −13.4 | −14.5 dBFS |
-| Mono | −22.0 | **−28.3** | −18.3 | −18.3 | −16.7 | −18.0 | −16.2 | −18.5 dBFS |
+| Mono | −22.0 | **−28.4** | −18.3 | −18.3 | −16.7 | −18.0 | −16.2 | −18.5 dBFS |
 
 Noise is 0.4.2's: in 0.3.0 and 0.4.1 it read −13.5 in Chord and −17.9 in Mono, so the four's mean in Chord is now
-−13.6. In Mono at Init, Strings plays 6.3 dB under Organ and about 10 dB under the rest: at Init's Spread its eight saws sit
+−13.6. Strings' Mono is 0.4.4's (0.4.3: −28.3). In Mono at Init, Strings plays 6.4 dB under Organ and about 10 dB under the rest: at Init's Spread its eight saws sit
 in the beating zone, started a little apart in phase, and their upper harmonics partly cancel. Chord is matched; how
 Mono should be is for the ear. Eight notes in Chord play 2.8 (Grain) to 7.6 dB (Organ) louder than a Mono stack of
-the same model, Strings 14.9 dB.
+the same model, Strings 15.0 dB.
 The previews as played span 12 LU: Kicks −14.0, Interval Stack −15.0, Stack Under a Filter Tone −16.7, Reed Chord
-−17.0, Sequence Over a Drone −18.4, Drone Fifths −19.1, Folded Stack −19.3, Folded Strings −20.7, Spring Drone −22.0,
+−17.0, Sequence Over a Drone −18.4, Drone Fifths −19.1, Folded Stack −19.2 (0.4.4; −19.3 in 0.4.3), Folded Strings −20.7, Spring Drone −22.0,
 Grain Cloud −23.0, Metal Steps −23.2, Chip Sequence −25.9, Metal Rhythm −26.1 LUFS (its hits peaking 23.8 dB over its
 loudness). Chip Sequence's Output is 0.85 (the others' 0.6–0.62): at 0.6 it played at −32.0 LUFS.
 
-## Sound quality (measured, 0.4.2 and 0.4.3)
+## Sound quality (measured, 0.4.2 to 0.4.4)
 
 Nothing here was judged by ear. `make quality` (`tests/quality.cpp`) measures what an ear tends to catch first,
-and `make test` runs `quality check`: 23 limits, every one of which 0.4.1 fails.
+and `make test` runs `quality check`: 33 limits. 0.4.1 fails each of the first 23, and 0.4.3 ten of 0.4.4's: the nine
+new on aliasing and the top of the band, and Drone's at Spread 1 tightened (the tenth new one, a state loaded while a
+note sounds, it passes).
 
 - **Clicks and zipper noise.** A pure sine voice (Organ, Character 0, Spread 0, the spring off) has nothing over 4 kHz,
   so a high pass there shows what an event adds: its peak, in dB under the note's own peak. For a stepped knob (a CC
@@ -356,6 +364,9 @@ and `make test` runs `quality check`: 23 limits, every one of which 0.4.1 fails.
   loudest bin within two bins either side, is aliasing: its share of the band's power, all of it or the part under
   6 kHz.
 - **DC:** the mean of a held C3 against its RMS.
+- **The top of the band** (0.4.4): the same two plays (F1 set out of the way, a high pass at its lowest), and the
+  harmonics' power over 10–18 kHz as a share of theirs over the band, the 48 kHz play's against the reference's, in
+  dB: under 0 the play is darker there, over 0 brighter (aliasing that lands by the harmonics counts too).
 
 What changed:
 
@@ -375,20 +386,35 @@ What changed:
   less the mean of its 127-step sequence (64 highs and 63 lows).
 - **The top fade** (15–19 kHz), above.
 - **Triangle corners** (Drone's triangle, both of Reed's) are band-limited (two-point polyBLAMP) on oscillators over
-  1 kHz, fully from 2 kHz. Under 1 kHz they are as they were, which keeps Reed Chord to the bit.
+  1 kHz, fully from 2 kHz. Under 1 kHz they are as they were, which keeps Reed Chord to the bit. (Drone's go with
+  the folder's corners from 0.4.4.)
+- **The folders** (0.4.4): Organ, Strings and Drone play their eight slots at twice the rate, and a half-band filter
+  (two chains of three allpasses, flat to 20 kHz at 48 kHz and 96 dB down from 28 kHz) brings their sum back. The
+  folder reflects a wave at every odd multiple of 1 over the fold gain, where the wave's slope turns at a corner;
+  each control tick lists where those corners fall in a turn, and as a slot's phase passes one it adds, on the six
+  steps around it, what band-limits it: a six-point smoothing (the cubic B-spline sharpened so that what lies well
+  under the rate passes as it is), on the slope's turn and, on Organ's sine, on its second and third derivatives'
+  turns too. Drone's own corners and Strings' saw step take the same smoothing. Where a corner lies is taken from the
+  phase at the step that passes it, and what falls past the end of a stretch of samples carries into the next, so the
+  output is the same at any block size. 0.4.3 smoothed the fold by its first antiderivative at the
+  rate and averaged each sample with the one before: that left the folds' aliasing at high Character and took the
+  top of the band off at low Character. A switch now also starts the half-band filter clean: it would ring on the
+  slots it was fed stopping at once, and the fade in brought that up (Mono to Chord with no chord: −48.7 dB until it
+  did). A state loaded while a folder sounds, which switches nothing at once, leaves it running: clearing it there
+  clicked at −29.1 dB (the 0.4.4 review).
 
-| Click (dB under the note) | 0.4.1 | 0.4.3 |
-|---|---|---|
-| Model Organ to Reed / Metal / Grain while held | −20.0 / −48.6 / −26.4 | −56.3 / −83.0 / −79.9 |
-| Play Mode Mono to Chord while held | −32.0 | −70.9 |
-| Play Mode Mono to Chord while held, a chord with it | −31.8 | −39.8 |
-| Key plates latched while a Mono note is held | −31.9 | −41.2 |
-| F1 Low to High pass | −4.0 | −73.1 |
-| F1 Cutoff 0.5 to 0.8 at once, Resonance 0.6 | −18.8 | −68.3 |
-| F1 Cutoff 1 to 0.3 at once | −45.5 | −59.5 |
-| Mixer Drive 0 to 1 at once | −22.5 | −52.2 |
-| Spread 0 to 1 at once (0.4.2: as 0.4.1) | −34.4 | −62.3 |
-| Tune +12 at once (0.4.2: as 0.4.1) | −44.9 | −67.4 |
+| Click (dB under the note) | 0.4.1 | 0.4.3 | 0.4.4 |
+|---|---|---|---|
+| Model Organ to Reed / Metal / Grain while held | −20.0 / −48.6 / −26.4 | −56.3 / −83.0 / −79.9 | −56.3 / −83.0 / −80.0 |
+| Play Mode Mono to Chord while held | −32.0 | −70.9 | −70.9 |
+| Play Mode Mono to Chord while held, a chord with it | −31.8 | −39.8 | −44.8 |
+| Key plates latched while a Mono note is held | −31.9 | −41.2 | −47.6 |
+| F1 Low to High pass | −4.0 | −73.1 | −73.1 |
+| F1 Cutoff 0.5 to 0.8 at once, Resonance 0.6 | −18.8 | −68.3 | −68.3 |
+| F1 Cutoff 1 to 0.3 at once | −45.5 | −59.5 | −59.5 |
+| Mixer Drive 0 to 1 at once | −22.5 | −52.2 | −52.3 |
+| Spread 0 to 1 at once (0.4.2: as 0.4.1) | −34.4 | −62.3 | −62.1 |
+| Tune +12 at once (0.4.2: as 0.4.1) | −44.9 | −67.4 | −66.9 |
 
 Reed's own highs read −48.9 dB in the same window: its switch adds nothing over them. With Drive at 1 from the
 start, the drive's own highs read about the same as after the jump. What the two chord rows keep is the new notes'
@@ -429,12 +455,49 @@ sound itself, not zipper. Resonance, the levels, Tune and Key Track keep an exce
 Noise's DC, against its RMS: −32 dB at Character 0 and −22 dB at 0.5 and 1 (the register's mean, the same in every
 slot and raised by the comb), now −53 to −58 dB like the other models.
 
+**0.4.4's folders**, against 0.4.3 (the whole band; at C3 on Spread 1, Organ's and Strings' slots sit on the
+harmonics, where their partials coincide and beat, and the measure counts some of that as aliasing, so those rows
+are left out):
+
+| Aliasing (share of the band) | 0.4.3 | 0.4.4 |
+|---|---|---|
+| Organ, Spread 0, Character 0.5, C3 / C5 / C7 | −68.7 / −49.4 / −44.0 dB | −101.5 / −98.6 / −86.6 dB |
+| Organ, Spread 0, Character 1, C3 / C5 / C7 | −64.2 / −44.4 / −35.4 dB | −101.9 / −97.9 / −74.3 dB |
+| Organ, Spread 1, Character 0.5 / 1, C5 | −24.7 / −14.6 dB | −59.6 / −59.8 dB |
+| Organ, Spread 1, Character 0.5 / 1, C7 | −5.1 / −5.8 dB | −60.1 / −57.5 dB |
+| Strings, Spread 0, Character 0.5, C3 / C5 / C7 | −33.3 / −28.0 / −27.3 dB | −125.9 / −132.3 / −88.8 dB |
+| Strings, Spread 0, Character 1, C3 / C5 / C7 | −29.5 / −25.1 / −22.0 dB | −86.4 / −78.5 / −81.5 dB |
+| Strings, Spread 1, Character 0.5 / 1, C7 | −2.8 / −5.8 dB | −61.9 / −71.7 dB |
+| Drone, Spread 0, Character 1, C3 / C5 / C7 | −49.8 / −31.2 / −5.8 dB | −90.7 / −96.6 / −79.6 dB |
+| Drone, Spread 1, Character 1, C3 / C5 / C7 | −11.3 / −9.1 / −4.7 dB | −75.0 / −74.6 / −84.9 dB |
+
+| Top of the band (dB against the reference) | 0.4.3 | 0.4.4 |
+|---|---|---|
+| Strings, Character 0, C3 / C5 / C7 | −6.2 / −8.8 / −4.5 | +0.2 / +0.6 / 0.0 |
+| Drone, Character 0, C3 / C5 / C7 | −3.6 / −5.2 / −3.7 | +0.1 / +0.6 / −0.1 |
+| Organ, Spread 1, Character 0 / 0.5, C7 | −1.6 / −1.8 | +0.2 / +0.4 |
+| Strings, Character 0.5, C3 / C5 | +18.5 / +12.4 | +0.1 / +0.6 |
+| Strings, Character 1, C7 | −10.2 | 0.0 |
+
+Every row of `quality top` (27) is within 0.6 dB of the reference in 0.4.4; 0.4.3's ran from −10.2 to +18.5 dB,
+darker where its smoothing took the top off and brighter where its aliasing landed by the harmonics. So at low
+Character 0.4.4 is brighter over 10–18 kHz than 0.4.3: Strings' saw by 4.5–9.4 dB, Drone's triangle by 3.6–5.8 dB,
+Organ's top slots by about 2 dB on this measure. That is the folders' own tone, as the reference plays it.
+
+Every click and zipper row reads within 2.5 dB of 0.4.3's but the two in the click table that gain 5–6 dB (Mono
+to Chord with a chord, the key plates). A new row, the same state loaded again while a note sounds, reads −128.8 dB,
+the held note's own floor (0.4.3: −130.4).
+
 What is left:
 
-- **The folders alias at high Character.** Organ and Strings at Spread 1 and Character 0.5–1 run from −24 to −44 dB
-  at C3 to −3 to −6 dB at C7, as before. Under the folder the corner band-limiting helps on average, but not
-  everywhere: Drone at Character 100 % lost about 5 dB under 6 kHz (Spread 1 at C3: −20.6 to −16.0 dB), where the
-  folds' own aliasing rules.
+- **Organ at Spread 1, Character 0.5–1, C7** keeps −58 to −60 dB of the folds' own (it does not move with Osc
+  Level). **The mixer's soft clip** runs at the rate, after the oscillators, and adds its own over the brighter top:
+  Organ at Spread 1, Character 0, C7 reads −52.8 dB at Osc Level 0.7 (0.4.3: −59.4) and −98.6 dB at 0.05; at
+  Character 1, C5, −59.8 and −83.9 dB.
+- **At 44.1 kHz**, the SP-16's rate (the aliasing measure run on the Mac build against a 176.4 kHz reference), the
+  rows of 0.4.4's aliasing table above read −52.8 to −135.6 dB (0.4.3: −2.4 to −67.7), each from 18 dB under to 18 dB
+  over its 48 kHz figure; the worst is Organ at Spread 1, Character 1, C7 (−57.5 dB at 48 kHz). `quality check` runs
+  at 48 kHz only.
 - **Notes move at once, by design:** a legato key reads −51.0 dB and Attack 0 from silence −34 dB.
 - **The runaway's DC:** at Spring Mix 0.5 and Decay 1.0 the self-sustaining return sits 31 dB under its RMS (the
   return limiter is asymmetric after the loop's DC blocker). Changing it moves every spring and Reed Chord's with it.
@@ -452,7 +515,11 @@ agent that made them. They are 0.4.2's, rendered on 2026-12-15 at the same gains
 under the file, its triangle corners); Folded Stack and Folded Strings moved by 2–3 LSB of rounding, and the rest by
 at most 1 LSB. Rendered again after the review's fixes, the previews and the level checks came out the same. In
 0.4.3, Folded Stack, Folded Strings and Grain Cloud were rendered again: each sweeps Spread, now glided between the
-sweep's values, and matches 0.4.2's sample for sample up to its sweep and within 0.3 dB of its level after.
+sweep's values, and matches 0.4.2's sample for sample up to its sweep and within 0.3 dB of its level after. In 0.4.4
+the five that play the folders (Folded Stack, Spring-Fed Drone, Stack Under a Filter Tone, Folded Strings, Drone
+Fifths) and all four level checks were rendered again, at levels within 0.1 dB of 0.4.3's; the other eight previews
+are the same to the sample. 0.4.3's copies are kept in `0.4.3/` and `Level checks/0.4.3/`, and `0.4.4 A-B/` holds
+five short passages from both versions at one gain, where 0.4.3 aliased most or dulled the top.
 
 The matching hides the levels, so `make render-ear` writes four level checks (`Level checks/` beside the previews),
 each at one gain for the whole file:
@@ -476,18 +543,18 @@ Organ patch played by the sequencer on the song's clock in 32nd notes, swung, ev
 
 | Mode | Instructions a block | Share at 1 IPC |
 |---|---|---|
-| hot Organ, Mono / Chord | 123,702 / 137,160 | 2.6 % / 2.9 % |
-| hot Strings, Mono / Chord | 113,651 / 126,311 | 2.4 % / 2.6 % |
-| hot Drone, Mono / Chord | 121,737 / 129,324 | 2.5 % / 2.7 % |
-| hot Reed, Mono / Chord | 144,791 / 145,684 | 3.0 % / 3.0 % |
-| hot Metal, Mono / Chord | 104,101 / 121,816 | 2.2 % / 2.5 % |
-| hot Chiptune, Mono / Chord | 97,807 / 111,653 | 2.0 % / 2.3 % |
-| hot Grain, Mono / Chord | 103,941 / 120,928 | 2.2 % / 2.5 % |
-| hot Noise, Mono / Chord | 96,390 / 123,501 | 2.0 % / 2.6 % |
-| hot sequence | 129,254 | 2.7 % |
-| feedback: the hot modes with both resonances and Spring Return at 100 % | 101,507 (Noise, Mono)–**150,298** (Reed, Chord) | 2.1–**3.1 %** |
-| typical (an Organ line at Init) | 122,986 | 2.6 % |
-| stopped | 9,228 | 0.2 % |
+| hot Organ, Mono / Chord | 248,522 / 219,142 | 5.2 % / 4.6 % |
+| hot Strings, Mono / Chord | 159,897 / 175,492 | 3.3 % / 3.7 % |
+| hot Drone, Mono / Chord | 246,048 / 186,170 | 5.1 % / 3.9 % |
+| hot Reed, Mono / Chord | 144,628 / 146,036 | 3.0 % / 3.0 % |
+| hot Metal, Mono / Chord | 104,357 / 122,087 | 2.2 % / 2.5 % |
+| hot Chiptune, Mono / Chord | 98,079 / 111,941 | 2.0 % / 2.3 % |
+| hot Grain, Mono / Chord | 104,269 / 121,279 | 2.2 % / 2.5 % |
+| hot Noise, Mono / Chord | 96,661 / 123,789 | 2.0 % / 2.6 % |
+| hot sequence | 259,883 | 5.4 % |
+| feedback: the hot modes with both resonances and Spring Return at 100 % | 101,507 (Noise, Mono; 0.4.3's, not run again)–**252,870** (Organ, Mono) | 2.1–**5.3 %** |
+| typical (an Organ line at Init) | 164,470 | 3.4 % |
+| stopped | 9,238 | 0.2 % |
 
 The pages add about 2,150 instructions to every block in every mode (0.4.0): the output's peak for the meter and
 what the page shows, published from the audio side whether a page is open or not. Without that, against 0.2.0 the
@@ -506,31 +573,46 @@ at a time on a slot in the band whose pitch moves, and which slots sit out is de
 glides cost nothing measurable: the hot modes came out 420 instructions a block under 0.4.2, the same sound compiled
 differently.
 
+0.4.4 against 0.4.3: the folders run at twice the rate and smooth their corners. Organ, Drone and the sequence in Mono
+cost 2.0 times as much, Organ in Chord 1.6 times, Strings 1.4, Drone in Chord 1.44 and typical 1.34, their feedback
+modes the same; hot Organ with feedback is now the dearest. Reed, Metal, Chiptune, Grain, Noise and stopped are
+within 0.4 % of 0.4.3. About a third of typical is now the folded wave itself, its sine and fold at twice the rate;
+the smoothing grows with the corners passed, so with Character and pitch. The first working form cost 2.1 times on
+typical, 3.0 on hot Organ and 2.7 on hot Drone: it looked for corners at every step.
+
 **SP-16** (`tools/bench-sp16.sh`: guest instructions under qemu-arm as a Cortex-A9, 44.1 kHz, 64-frame callbacks;
 a callback is about 1.445 M cycles of the 996 MHz A9). Guest instructions are not cycles: soft-float libm, cache
 misses and stalls are not counted, so the share at one instruction a cycle is a floor.
 
 | Mode | Average a callback | Largest | Share (average / largest) |
 |---|---|---|---|
-| hot Organ, Mono / Chord | 86,118 / 91,508 | 91,573 / 97,634 | 6.0 / 6.3 %, 6.3 / 6.8 % |
-| hot Strings, Mono / Chord | 74,935 / 80,027 | 80,943 / 85,920 | 5.2 / 5.5 %, 5.6 / 5.9 % |
-| hot Drone, Mono / Chord | 80,990 / 83,722 | 90,492 / 90,079 | 5.6 / 5.8 %, 6.3 / 6.2 % |
-| hot Reed, Mono / Chord | 94,606 / 93,282 | 105,558 / 98,807 | 6.5 / 6.5 %, 7.3 / 6.8 % |
-| hot Metal, Mono / Chord | 66,819 / 75,778 | 74,240 / 81,319 | 4.6 / 5.2 %, 5.1 / 5.6 % |
-| hot Chiptune, Mono / Chord | 64,837 / 71,233 | 72,132 / 77,185 | 4.5 / 4.9 %, 5.0 / 5.3 % |
-| hot Grain, Mono / Chord | 66,950 / 75,611 | 74,497 / 81,387 | 4.6 / 5.2 %, 5.2 / 5.6 % |
-| hot Noise, Mono / Chord | 59,173 / 72,450 | 66,885 / 79,038 | 4.1 / 5.0 %, 4.6 / 5.5 % |
-| hot sequence | 90,268 | 95,530 | 6.2 %, 6.6 % |
-| feedback: the sixteen hot modes | 62,535 (Noise, Mono)–97,808 (Reed, Mono) | 69,091–**108,631** (Reed, Mono) | 4.3–6.8 %, 4.8–**7.5 %** |
-| typical | 85,674 | 90,880 | 5.9 %, 6.3 % |
-| stopped | 5,703 | 5,733 | 0.4 % |
+| hot Organ, Mono / Chord | 179,040 / 142,807 | 315,615 / 151,768 | 12.4 / 9.9 %, 21.8 / 10.5 % |
+| hot Strings, Mono / Chord | 106,950 / 105,705 | 144,455 / 115,672 | 7.4 / 7.3 %, 10.0 / 8.0 % |
+| hot Drone, Mono / Chord | 162,584 / 111,945 | 193,958 / 122,270 | 11.3 / 7.7 %, 13.4 / 8.5 % |
+| hot Reed, Mono / Chord | 94,758 / 93,571 | 105,771 / 99,167 | 6.6 / 6.5 %, 7.3 / 6.9 % |
+| hot Metal, Mono / Chord | 67,040 / 76,119 | 74,548 / 81,744 | 4.6 / 5.3 %, 5.2 / 5.7 % |
+| hot Chiptune, Mono / Chord | 64,961 / 71,457 | 72,307 / 77,403 | 4.5 / 4.9 %, 5.0 / 5.4 % |
+| hot Grain, Mono / Chord | 67,169 / 76,032 | 74,810 / 81,877 | 4.6 / 5.3 %, 5.2 / 5.7 % |
+| hot Noise, Mono / Chord | 59,277 / 72,679 | 67,000 / 79,333 | 4.1 / 5.0 %, 4.6 / 5.5 % |
+| hot sequence | 187,312 | 229,836 | 13.0 %, 15.9 % |
+| feedback: the sixteen hot modes | 62,535 (Noise, Mono; 0.4.3's, not run again)–182,034 (Organ, Mono) | 69,091 (0.4.3's)–**318,550** (Organ, Mono) | 4.3–12.6 %, 4.8–**22.0 %** |
+| typical | 118,618 | 127,068 | 8.2 %, 8.8 % |
+| stopped | 5,813 | 5,843 | 0.4 % |
 
 On the SP-16 the pages add about 1,480 guest instructions to every callback (0.4.0). Without that, the hot modes are
-2–10 % under 0.2.0 (Reed the most) and typical 5 %, for the same reason; stopped is 3 % over. The first callback, where a patch's values all arrive at once, is counted apart: 89k (typical) to 174k (hot Reed
-in Chord with feedback), 12.0 % at most. 0.4.3 against 0.4.1, as on the MPC: hot Noise 56 % less in Mono and 9 % less in
+2–10 % under 0.2.0 (Reed the most) and typical 5 %, for the same reason; stopped is 3 % over. The first callback, where a patch's values all arrive at once, is counted apart: 119k (typical) to 249k (the hot
+sequence), 17.3 % at most (0.4.3: 89k to 174k, 12.0 %). 0.4.3 against 0.4.1, as on the MPC: hot Noise 56 % less in Mono and 9 % less in
 Chord, Reed 18 % more in Mono and 7 % in Chord, Drone 11 % and 6 %, the rest within 3.1 %, stopped 6 % more (330
 guest instructions). 0.4.2's review fixes account for 0.2–1.1 % of it, and 0.4.3's glides for 190 guest instructions
 a callback.
+
+0.4.4 against 0.4.3, average and largest callback: hot Organ in Mono 2.1 and 3.4 times (21.8 % at its largest, 22.0 %
+with feedback), now the dearest; Drone in Mono 2.0 and 2.1, the sequence 2.1 and 2.4, Strings in Mono 1.4 and 1.8,
+Organ in Chord 1.6, Strings and Drone in Chord 1.3–1.4, typical 1.38 and 1.40. The other five models are within
+0.6 %, stopped 1.9 % (110 guest instructions). hot Organ's largest callbacks are most likely where the most corners
+pass at once, with Character's envelope and LFO both near the top and a full Spread's upper strands high: a corner
+costs the same wherever it falls, and the corners a step passes grow with Character and pitch (inferred, not
+measured callback by callback).
 
 **The pages.** A frame of each page's paint, as its host paints it. MPC (`tools/bench.sh`, callgrind, a frame every
 40 ms; 72 M cycles of one A55 core between frames):
@@ -582,11 +664,18 @@ devices, only while playing or for 4 seconds after an input: the pages above dra
   ends within 4 ms, reset and settle finish both; Noise's table against its register from every state. The review's
   cases: key plates latched from Mono play as from Chord and fade through to Chord's slots; Model, F1 Mode, both
   cutoffs and Drive (and in 0.4.3 Tune and Spread) sent with a note after the voice ended are in place for it in
-  either order; a slot coming into the band from over the top ramps in.
-- `tests/quality.cpp` (0.4.2): `make quality` prints the clicks, the zipper sweeps, the DC and the aliasing table
-  ("Sound quality"), `quality alias Organ Reed` only those models. `make test` runs `quality check`, its 23 limits.
+  either order; a slot coming into the band from over the top ramps in. 0.4.4's folder: each of the six-point
+  residuals is the derivative of the next, continuous, and falls to 0 three samples out, the kernel's moments 1 to 3
+  are 0, the six-step forms the folder evaluates give the residuals' own values, its branch-free fold is the folder's
+  to the bit and its asin (no libm call) within 1e-7 of a turn, and the half-band filter passes 1, 10, 15 and 20 kHz
+  within 0.01 dB and holds every 500 Hz from 28 to 47.5 kHz 90 dB down.
+- `tests/quality.cpp` (0.4.2): `make quality` prints the clicks, the zipper sweeps, the DC, the aliasing table and
+  (0.4.4) the top of the band ("Sound quality"), `quality alias Organ Reed` only those models. `make test` runs
+  `quality check`, its 33 limits.
 - `tests/host.cpp`: the built plug-in loaded from its file and played as hdslaveOS plays it: parameters and their
-  texts (Spread's "st" and "%"), no hardware names, state and presets, block sizes 1/37/64/128/4096 alike, same-frame
+  texts (Spread's "st" and "%"), no hardware names, state and presets, block sizes 1/37/64/128/4096 alike (and in
+  0.4.4 a passage through the folders: Spread moved while a note sounds, Play Mode and Model switches, out to Reed
+  and back into Organ while a note sounds), same-frame
   notes and on-on-off, the host's silence storm, loads taken whole or not at all, settings sent with a note, the
   feedback (dies away up to 75 %, runs away and holds past it, silent after CC 120), Width, pitch at 44.1/48/96 kHz,
   the tail; all 72 parameters at their fixed ids and their texts, the state (72 pairs) and twelve presets; the
@@ -616,7 +705,15 @@ devices, only while playing or for 4 seconds after an input: the pages above dra
   scenarios did not move. The review's fixes moved 24 of the same 46 again, all by the top fade's ramp (26 with the
   ramp alone; with the snap, two of them start in place as before); the other three fixes move none, and a build with
   all four off matches every hash of the first 0.4.2 build. Against 0.4.1 the same 46 have moved. 0.4.3's glides
-  moved none: no scenario moves Tune or Spread while a note sounds.
+  moved none: no scenario moves Tune or Spread while a note sounds. 0.4.4's folders moved 55, every scenario that
+  sounds Organ, Strings or Drone with the oscillators open: the six presets on them (Init, Folded Stack, Step CV
+  Sweep, Spring Drone, Folded Strings, Drone Fifths), their six model scenarios, `drone-latch`, `midi`, `lfo-sync`,
+  `return-runaway`, `seq-host`, `seq-free`, the 13 random ones whose Model is one of the three at either end, 20
+  block twins and four rate twins. None of the other 52 moved: the other six presets, Reed Chord's scenarios and
+  their twins among them, and the two that play Organ with Osc Level at 0 (`perc-only`, `self-oscillation`). Of
+  the 55, starting the half-band filter clean at every switch (not only at a Model change) accounts for nine on its
+  own (five random ones and `random-0`'s block twins), all moved by the folder anyway. Reworking the folder for speed
+  (each corner smoothed once, as the phase passes it, not looked for at every step) moved the same 55 and no other.
 
 `./build.sh sanitize` runs them under AddressSanitizer and UBSan. `make sp16 sp16-test` in `sp16-toolchain:gcc11-egl`
 builds the ARMv7-A object (`build/Echelon-sp16.clap`, glibc 2.13 symbols) and runs the host tests on it under
@@ -638,7 +735,18 @@ the Mono stack's slots fail the two new click limits, and a top gain that jumps 
 at the ramp, a slot left out once its gain reached 0 mid-segment, failed the block-size check (where the host's
 blocks split decided how far its phase ran on). 0.4.3's: 0.4.2's engine and a build whose Tune and Spread do not
 glide each fail the two pitch-jump limits; glides that do not snap after the voice ends fail the Tune and Spread
-order checks; 0.4.1's engine fails all 23 quality limits.
+order checks; 0.4.1's engine fails all 23 quality limits. 0.4.4's: 0.4.3's engine fails its eight quality limits; a
+half-band filter cleared only at a Model change fails the Mono to Chord click limit (−48.7 dB); the plain cubic
+B-spline in place of the six-point smoothing fails two folder-kernel checks (its second moment is 1/3), the
+half-band filter with two coefficients swapped fails six, one residual coefficient off fails two (continuity and
+the derivative chain), and a half-band filter that forgets its state at each segment fails the block-size checks of
+both passages. Its review and rework: one coefficient off in a six-step form, a fold off by 1e-5 and an asin
+coefficient off each fail their check, a half-band coefficient off by 3e-5 fails the stopband sweep (−86.5 dB at
+29.5 kHz), Strings' step negated or smoothed on one side fails the two new Strings limits, Organ without its curve and
+jerk terms fails Organ at Spread 1, Character 0.5, C7 (−26.3 dB), and a state load that clears the half-band filter
+fails the new click limit (−29.1 dB). A folder with no carry into the next stretch, no look ahead past its end, one
+step of look ahead, or the carry taken after the look ahead fails the block-size checks of both passages, and so did
+the rework's first form, which placed each corner from the start of its stretch.
 
 ## Install
 

@@ -1530,6 +1530,122 @@ void testSwitches()
     }
 }
 
+// 0.4.4: the folder's band-limiting. The six-point residuals are one kernel integrated once to four times (each is
+// the derivative of the next), and fall to 0 three samples out; the kernel's moments 0 to 3 are an impulse's (1, 0, 0,
+// 0: what lies well under the rate passes as it is; the cubic B-spline alone has a second moment of 1/3). They are read
+// off the step residual E: its integral is minus the first moment, that of x E minus half the second, that of x^2 E
+// minus a third of the third. The half-band filter passes up to 20 kHz at 48 kHz within 0.01 dB and holds what lies
+// over 28 kHz 90 dB down.
+void testFolderKernels()
+{
+    testName = "folder kernels";
+    float (*const chain[4]) (float) = { dsp::blep6, dsp::blamp6, dsp::blamp6Curve, dsp::blamp6Jerk };
+    {
+        // h no more than the grid's distance from the step at 0, so no difference straddles it.
+        const double h = 5.0e-3;
+        double worst = 0.0;
+        for (int i = 0; i < 599; ++i)
+        {
+            const double d = -2.995 + 0.01 * i;
+            for (int k = 1; k < 4; ++k)
+            {
+                const double slope = ((double) chain[k] ((float) (d + h)) - (double) chain[k] ((float) (d - h))) / (2.0 * h);
+                worst = std::max (worst, std::fabs (slope - (double) chain[k - 1] ((float) d)));
+            }
+        }
+        check (worst < 5.0e-5, "each residual is the derivative of the next (worst %.2g)", worst);
+    }
+    {
+        double ends = 0.0, jumps = 0.0;
+        for (auto* f : chain)
+        {
+            ends = std::max ({ ends, (double) std::fabs (f (2.9999f)), (double) std::fabs (f (-2.9999f)) });
+            for (float k : { -2.0f, -1.0f, 1.0f, 2.0f })
+                jumps = std::max (jumps, (double) std::fabs (f (k - 1.0e-5f) - f (k + 1.0e-5f)));
+        }
+        check (ends < 1.0e-12, "each falls to 0 three samples out (%.2g)", ends);
+        check (jumps < 1.0e-5, "each is continuous at +-1 and +-2 (%.2g)", jumps);
+        check (std::fabs (dsp::blep6 (1.0e-6f) + 0.5f) < 1.0e-5f && std::fabs (dsp::blep6 (-1.0e-6f) - 0.5f) < 1.0e-5f,
+               "the step residual is -1/2 just after the step and +1/2 just before");
+    }
+    {
+        // Simpson's rule on each side of the step.
+        double m[3] = {};
+        const int steps = 6000;
+        const double w = 3.0 / steps;
+        for (int side = 0; side < 2; ++side)
+            for (int i = 0; i <= steps; ++i)
+            {
+                const double x = side == 0 ? -3.0 + w * i : w * i;
+                const double xs = side == 0 ? std::min (x, -1.0e-9) : std::max (x, 1.0e-9);
+                const double e = dsp::blep6 ((float) xs) * (w / 3.0) * (i == 0 || i == steps ? 1.0 : i % 2 ? 4.0 : 2.0);
+                m[0] += e, m[1] += x * e, m[2] += x * x * e;
+            }
+        check (std::fabs (m[0]) < 1.0e-6 && std::fabs (m[1]) < 1.0e-6 && std::fabs (m[2]) < 1.0e-6,
+               "the kernel's moments 1 to 3 are 0 (%.2g, %.2g, %.2g)", -m[0], -2.0 * m[1], -3.0 * m[2]);
+    }
+    {
+        // The six-step forms the folder uses: the same values as the residuals alone, at d = y - 3 ... y + 2.
+        void (*const six[4]) (float, float*) = { dsp::blep6Six, dsp::blamp6Six, dsp::blamp6CurveSix, dsp::blamp6JerkSix };
+        double worst = 0.0;
+        for (int i = 0; i < 1000; ++i)
+        {
+            const float y = 0.001f * (float) i;
+            for (int f = 0; f < 4; ++f)
+            {
+                float r[6];
+                six[f] (y, r);
+                for (int k = 0; k < 6; ++k)
+                {
+                    const float d = y - 3.0f + (float) k;
+                    const double alone = k == 0 && i == 0 ? 0.0 : (double) chain[f] (d); // d = -3: 0, out of the window
+                    worst = std::max (worst, std::fabs ((double) r[k] - alone));
+                }
+            }
+        }
+        check (worst < 1.0e-5, "the six-step forms give the residuals' values (worst %.2g)", worst);
+    }
+    {
+        int differ = 0;
+        for (int i = -700000; i <= 700000; ++i)
+        {
+            const float u = 1.0e-5f * (float) i;
+            differ += dsp::foldTri (u) != dsp::fold (u).tri;
+        }
+        check (differ == 0, "the folder's branch-free wave is the folder's (%d of 1400001 differ)", differ);
+        double worst = 0.0;
+        for (int i = 0; i <= 10000; ++i)
+        {
+            const float x = (float) (1.0e-4 * i); // both at the same input: near 1 asin moves 70 times as fast as x
+            worst = std::max (worst, std::fabs ((double) dsp::asinTurns (x) - std::asin ((double) x) / (2.0 * M_PI)));
+        }
+        check (worst < 1.0e-7, "asin in turns, with no libm call, is within 1e-7 of a turn (%.2g)", worst);
+    }
+    std::vector<double> stop;
+    for (double hz = 28000.0; hz < 48000.0; hz += 500.0)
+        stop.push_back (hz);
+    double worstPass = 0.0, worstStop = -300.0, worstStopHz = 0.0;
+    for (double hz : { 1000.0, 10000.0, 15000.0, 20000.0 })
+        stop.insert (stop.begin(), hz);
+    for (double hz : stop)
+    {
+        const uint32_t n = 9600;
+        std::vector<float> twice (2 * n), out (n);
+        for (uint32_t i = 0; i < 2 * n; ++i)
+            twice[i] = (float) std::sin (2.0 * M_PI * hz * (double) i / 96000.0);
+        dsp::HalfBandDown down;
+        for (uint32_t at = 0; at < n; at += 16)
+            down.run (twice.data() + 2 * at, out.data() + at, 16);
+        const double db = 20.0 * std::log10 (toneAt (out, n / 2, n, hz < 24000.0 ? hz : 48000.0 - hz, 48000.0) + 1e-30);
+        if (hz < 24000.0)
+            worstPass = std::max (worstPass, std::fabs (db));
+        else if (db > worstStop)
+            worstStop = db, worstStopHz = hz;
+    }
+    check (worstPass < 0.01, "the half-band filter passes 1-20 kHz (worst %.4f dB)", worstPass);
+    check (worstStop < -90.0, "the half-band filter holds 28-47.5 kHz down, every 500 Hz (worst %.1f dB, at %.0f Hz)", worstStop, worstStopHz);
+}
+
 int main (int argc, char**)
 {
     testDrone();
@@ -1556,6 +1672,7 @@ int main (int argc, char**)
     testSwitches();
     testNoiseTable();
     testSwitchReview();
+    testFolderKernels();
     if (argc > 1)
         reportLevels();
     std::printf ("unit: %d checks, %d failed\n", checks, failures);

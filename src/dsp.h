@@ -87,6 +87,181 @@ inline Fold fold (float u)
     return { -v, 1.0f - 0.5f * v * v };
 }
 
+// The folder's wave alone, with no branch: the same value as fold (u).tri (w is a multiple of 2^-22 under 4, so both
+// subtractions are exact), but the sign of a zero.
+inline float foldTri (float u)
+{
+    float w = u + 9.0f;
+    w -= 4.0f * (float) (int) (w * 0.25f); // [0, 4)
+    const float a = w - 2.0f;
+    return 1.0f - (a < 0.0f ? -a : a);
+}
+
+// asin (x) in turns, for x in [0, 1], with no libm call (the SP-16's libm is soft-float): Cephes's single-precision
+// asinf (its error about 2.5e-7 of the value), over 2 pi.
+inline float asinTurns (float x)
+{
+    const bool high = x > 0.5f;
+    const float z = high ? 0.5f * (1.0f - x) : x * x, r = high ? std::sqrt (z) : x;
+    float a = ((((4.2163199048e-2f * z + 2.4181311049e-2f) * z + 4.5470025998e-2f) * z + 7.4953002686e-2f) * z + 1.6666752422e-1f) * z * r + r;
+    if (high)
+        a = 1.5707963f - (a + a);
+    return a * 0.15915494f;
+}
+
+// Six-point band-limiting residuals, for a step or a corner d samples away (d in (-3, 3); 0 outside). The kernel is the
+// cubic B-spline sharpened by the three taps -1/6, 4/3, -1/6 a sample apart: its second moment is then 0, so it passes
+// what lies well under the rate as it is (a B-spline alone takes 5 % off a tenth of the rate) and, like the B-spline,
+// takes out what lies near any multiple of the rate. blep6 is what smoothing adds where the wave steps up by 1 (-1/2
+// just after the step, +1/2 just before), blamp6 where its slope turns by 1 a sample, blamp6Curve and blamp6Jerk where
+// its second or third derivative turns by 1 a sample^2 or a sample^3. Exact piecewise polynomials, from integrating
+// the kernel once to four times; over |d| in [2, 3) each is a power of 3 - |d|.
+inline float blep6 (float d)
+{
+    const float a = d < 0.0f ? -d : d;
+    float r;
+    if (a < 1.0f)
+        r = -0.5f + a * (5.0f / 6.0f + a * a * (-0.5f + a * (7.0f / 36.0f)));
+    else if (a < 2.0f)
+        r = -37.0f / 48.0f + a * (23.0f / 12.0f + a * (-13.0f / 8.0f + a * (7.0f / 12.0f + a * (-11.0f / 144.0f))));
+    else
+    {
+        const float t = 3.0f - a, t2 = t * t;
+        r = t2 * t2 * (1.0f / 144.0f);
+    }
+    return d < 0.0f ? -r : r;
+}
+inline float blamp6 (float d)
+{
+    const float a = d < 0.0f ? -d : d;
+    if (a < 1.0f)
+        return 17.0f / 120.0f + a * (-0.5f + a * (5.0f / 12.0f + a * a * (-1.0f / 8.0f + a * (7.0f / 180.0f))));
+    if (a < 2.0f)
+        return 47.0f / 240.0f
+               + a * (-37.0f / 48.0f + a * (23.0f / 24.0f + a * (-13.0f / 24.0f + a * (7.0f / 48.0f + a * (-11.0f / 720.0f)))));
+    const float t = 3.0f - a, t2 = t * t;
+    return t2 * t2 * t * (-1.0f / 720.0f);
+}
+inline float blamp6Curve (float d)
+{
+    const float a = d < 0.0f ? -d : d;
+    float r;
+    if (a < 1.0f)
+        r = a * (17.0f / 120.0f + a * (-0.25f + a * (5.0f / 36.0f + a * a * (-1.0f / 40.0f + a * (7.0f / 1080.0f)))));
+    else if (a < 2.0f)
+        r = -13.0f / 1440.0f
+            + a * (47.0f / 240.0f
+                   + a * (-37.0f / 96.0f + a * (23.0f / 72.0f + a * (-13.0f / 96.0f + a * (7.0f / 240.0f + a * (-11.0f / 4320.0f))))));
+    else
+    {
+        const float t = 3.0f - a, t2 = t * t;
+        r = t2 * t2 * t2 * (1.0f / 4320.0f);
+    }
+    return d < 0.0f ? -r : r;
+}
+inline float blamp6Jerk (float d)
+{
+    const float a = d < 0.0f ? -d : d;
+    if (a < 1.0f)
+        return -23.0f / 1008.0f
+               + a * a * (17.0f / 240.0f + a * (-1.0f / 12.0f + a * (5.0f / 144.0f + a * a * (-1.0f / 240.0f + a * (1.0f / 1080.0f)))));
+    if (a < 2.0f)
+        return -31.0f / 1440.0f
+               + a * (-13.0f / 1440.0f
+                      + a * (47.0f / 480.0f
+                             + a * (-37.0f / 288.0f
+                                    + a * (23.0f / 288.0f + a * (-13.0f / 480.0f + a * (7.0f / 1440.0f + a * (-11.0f / 30240.0f)))))));
+    const float t = 3.0f - a, t2 = t * t;
+    return t2 * t2 * t2 * t * (-1.0f / 30240.0f);
+}
+
+// The same residuals at the six steps around a corner or step that lies y in [0, 1) before a step: at d = y - 3,
+// y - 2, ..., y + 2 in turn, so each is on a known piece and needs no branch (out[0] is 0 at y = 0, where d is -3).
+// The odd ones (blep6, blamp6Curve) are negated before the corner, as alone.
+inline void blep6Six (float y, float* out)
+{
+    const float u = 1.0f - y;
+    auto inner = [] (float a) { return -0.5f + a * (5.0f / 6.0f + a * a * (-0.5f + a * (7.0f / 36.0f))); };
+    auto middle = [] (float a) { return -37.0f / 48.0f + a * (23.0f / 12.0f + a * (-13.0f / 8.0f + a * (7.0f / 12.0f + a * (-11.0f / 144.0f)))); };
+    auto outer = [] (float t) { const float t2 = t * t; return t2 * t2 * (1.0f / 144.0f); };
+    out[0] = -outer (y), out[1] = -middle (1.0f + u), out[2] = -inner (u);
+    out[3] = inner (y), out[4] = middle (1.0f + y), out[5] = outer (u);
+}
+inline void blamp6Six (float y, float* out)
+{
+    const float u = 1.0f - y;
+    auto inner = [] (float a) { return 17.0f / 120.0f + a * (-0.5f + a * (5.0f / 12.0f + a * a * (-1.0f / 8.0f + a * (7.0f / 180.0f)))); };
+    auto middle = [] (float a) {
+        return 47.0f / 240.0f + a * (-37.0f / 48.0f + a * (23.0f / 24.0f + a * (-13.0f / 24.0f + a * (7.0f / 48.0f + a * (-11.0f / 720.0f)))));
+    };
+    auto outer = [] (float t) { const float t2 = t * t; return t2 * t2 * t * (-1.0f / 720.0f); };
+    out[0] = outer (y), out[1] = middle (1.0f + u), out[2] = inner (u);
+    out[3] = inner (y), out[4] = middle (1.0f + y), out[5] = outer (u);
+}
+inline void blamp6CurveSix (float y, float* out)
+{
+    const float u = 1.0f - y;
+    auto inner = [] (float a) { return a * (17.0f / 120.0f + a * (-0.25f + a * (5.0f / 36.0f + a * a * (-1.0f / 40.0f + a * (7.0f / 1080.0f))))); };
+    auto middle = [] (float a) {
+        return -13.0f / 1440.0f
+               + a * (47.0f / 240.0f + a * (-37.0f / 96.0f + a * (23.0f / 72.0f + a * (-13.0f / 96.0f + a * (7.0f / 240.0f + a * (-11.0f / 4320.0f))))));
+    };
+    auto outer = [] (float t) { const float t2 = t * t; return t2 * t2 * t2 * (1.0f / 4320.0f); };
+    out[0] = -outer (y), out[1] = -middle (1.0f + u), out[2] = -inner (u);
+    out[3] = inner (y), out[4] = middle (1.0f + y), out[5] = outer (u);
+}
+inline void blamp6JerkSix (float y, float* out)
+{
+    const float u = 1.0f - y;
+    auto inner = [] (float a) {
+        return -23.0f / 1008.0f + a * a * (17.0f / 240.0f + a * (-1.0f / 12.0f + a * (5.0f / 144.0f + a * a * (-1.0f / 240.0f + a * (1.0f / 1080.0f)))));
+    };
+    auto middle = [] (float a) {
+        return -31.0f / 1440.0f
+               + a * (-13.0f / 1440.0f
+                      + a * (47.0f / 480.0f
+                             + a * (-37.0f / 288.0f + a * (23.0f / 288.0f + a * (-13.0f / 480.0f + a * (7.0f / 1440.0f + a * (-11.0f / 30240.0f)))))));
+    };
+    auto outer = [] (float t) { const float t2 = t * t; return t2 * t2 * t2 * t * (-1.0f / 30240.0f); };
+    out[0] = outer (y), out[1] = middle (1.0f + u), out[2] = inner (u);
+    out[3] = inner (y), out[4] = middle (1.0f + y), out[5] = outer (u);
+}
+
+// A half-band filter from twice the rate down to it: two chains of three first-order allpasses (an elliptic design,
+// coefficients 0, 2 and 4 on each sample's even step, 1, 3 and 5 on the last sample's odd one), the output their mean.
+// At 48 kHz it is flat to 20 kHz (within 0.00001 dB) and 96 dB down from 28 kHz, so what lies between 28 and 48 kHz
+// cannot fold back into the band; its delay is about 1.5 samples.
+inline constexpr float halfBand[6] = { 0.044181909f, 0.164188860f, 0.330744162f, 0.515086943f, 0.702052852f, 0.894889642f };
+struct HalfBandDown
+{
+    float d[6] {}, odd = 0.0f; // the allpasses' states, and the odd step held for the next sample
+
+    // n samples into out from the 2n steps in twice.
+    void run (const float* twice, float* out, uint32_t n)
+    {
+        float d0 = d[0], d1 = d[1], d2 = d[2], d3 = d[3], d4 = d[4], d5 = d[5], o = odd;
+        for (uint32_t i = 0; i < n; ++i)
+        {
+            float a = twice[2 * i], b = o, y;
+            o = twice[2 * i + 1];
+            y = halfBand[0] * a + d0, d0 = a - halfBand[0] * y, a = y;
+            y = halfBand[2] * a + d2, d2 = a - halfBand[2] * y, a = y;
+            y = halfBand[4] * a + d4, d4 = a - halfBand[4] * y, a = y;
+            y = halfBand[1] * b + d1, d1 = b - halfBand[1] * y, b = y;
+            y = halfBand[3] * b + d3, d3 = b - halfBand[3] * y, b = y;
+            y = halfBand[5] * b + d5, d5 = b - halfBand[5] * y, b = y;
+            out[i] = 0.5f * (a + b);
+        }
+        d[0] = d0, d[1] = d1, d[2] = d2, d[3] = d3, d[4] = d4, d[5] = d5, odd = o;
+    }
+    void clear()
+    {
+        for (float& x : d)
+            x = 0.0f;
+        odd = 0.0f;
+    }
+};
+
 // A 32-bit integer hash (lowbias32), for random values that depend only on a count.
 inline uint32_t hash (uint32_t x)
 {
