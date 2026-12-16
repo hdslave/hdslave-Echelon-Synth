@@ -63,6 +63,7 @@ random03-4 36d918b556fc5ffe
 random03-5 a39f903363a61ff9
 random03-6 a68568eff4137ac7
 random03-7 dbf914fc8ad349ee
+sound-off-replay 29b0a2995c310f6b
 random-0-block-1 50d0bacdf172e626
 random-0-block-37 50d0bacdf172e626
 random-0-block-64 50d0bacdf172e626
@@ -99,6 +100,10 @@ preset-metal-steps-block-1 4a078ff6dcf4117c
 preset-metal-steps-block-37 4a078ff6dcf4117c
 preset-metal-steps-block-64 4a078ff6dcf4117c
 preset-metal-steps-block-4096 4a078ff6dcf4117c
+sound-off-replay-block-1 29b0a2995c310f6b
+sound-off-replay-block-37 29b0a2995c310f6b
+sound-off-replay-block-64 29b0a2995c310f6b
+sound-off-replay-block-4096 29b0a2995c310f6b
 preset-folded-stack-44100 86e11a17c33f8c6e
 seq-host-44100 148771a83a81a8ff
 preset-chip-sequence-44100 51515951fdbb291c

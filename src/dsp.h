@@ -8,11 +8,19 @@
 #include <cstdint>
 #include <cstring>
 
-// The SP-16's ARMv7 build smooths Organ's corners four at a time with NEON (neon:: below). -DECHELON_NO_NEON
-// builds it without, for make sp16-test to compare.
+// The SP-16's ARMv7 build runs the folders' steps and corners, and the spring's dispersion, several at a time with
+// NEON (neon:: below, and the engine's). -DECHELON_NO_NEON builds it without, and -DECHELON_NEON_FALLBACK with NEON
+// but on the paths for an FPSCR NEON does not match, for make sp16-test to compare.
 #if defined(__arm__) && defined(__ARM_NEON) && ! defined(__aarch64__) && ! defined(ECHELON_NO_NEON)
 #define ECHELON_NEON32 1
 #include <arm_neon.h>
+#endif
+// The SP-16's NEON build always inlines what the folders call at every step (ECHELON_NEON32_INLINE): its translation
+// unit is at GCC's inline growth limit, which left one model's out of line. The MPC build keeps GCC's choices.
+#if ECHELON_NEON32
+#define ECHELON_NEON32_INLINE __attribute__ ((always_inline))
+#else
+#define ECHELON_NEON32_INLINE
 #endif
 
 namespace echelon::dsp
@@ -238,10 +246,21 @@ inline void blamp6JerkSix (float y, float* out)
 // The same residuals for four corners at once, a corner a lane, on ARMv7 NEON. Each lane does the operations of the
 // scalar forms above in the same order (there neither unit fuses a product into its sum: each is rounded), so where the
 // scalar unit rounds to nearest and flushes denormals to zero, as NEON always does, every lane is the scalar form to
-// the bit. The engine takes this path only then (Organ's foldLoop reads the FPSCR; the plug-in sets flush-to-zero for
-// each block). r[k] holds the six steps k, a lane a corner, as the scalar forms' out[k].
+// the bit. The engine takes NEON paths only then (roundsAsScalar; the plug-in sets flush-to-zero for each block).
+// r[k] holds the six steps k, a lane a corner, as the scalar forms' out[k].
 namespace neon
 {
+// Whether NEON gives the scalar unit's bits under the FPSCR now: flush-to-zero on, round to nearest.
+inline bool roundsAsScalar()
+{
+#if defined(ECHELON_NEON_FALLBACK)
+    return false;
+#else
+    uint32_t fpscr;
+    asm volatile ("vmrs %0, fpscr" : "=r"(fpscr));
+    return (fpscr & ((1u << 24) | (3u << 22))) == (1u << 24);
+#endif
+}
 inline float32x4_t mla (float c, float32x4_t a, float32x4_t t) { return vmlaq_f32 (vdupq_n_f32 (c), a, t); } // c + a t
 inline float32x4_t dup (float c) { return vdupq_n_f32 (c); }
 // blamp6Six's pieces
@@ -312,29 +331,330 @@ struct Corners
 {
     float y[4], d1[4], d2[4], d3[4];
 };
-struct Residuals
+// Each corner's six residuals together: steps 0 to 3 of lane l at a[4 l], steps 4 and 5 at b[2 l].
+struct Spans
+{
+    float a[16], b[8];
+};
+inline Spans spans (const float32x4_t (&r)[6])
+{
+    Spans out;
+    vst4q_f32 (out.a, float32x4x4_t { { r[0], r[1], r[2], r[3] } });
+    vst2q_f32 (out.b, float32x4x2_t { { r[4], r[5] } });
+    return out;
+}
+// to[k] += a[k] for k < 4 and to[4 + k] += b[k] for k < 2: the six sums smooth () adds, in NEON. In asm, where its
+// operands tell GCC what it reads and writes, as it takes its NEON builtins for calls that may write any memory.
+inline void addSpan (float* to, const float* a, const float* b)
+{
+    asm ("vld1.32 {d16, d17}, [%[a]]\n\t"
+         "vld1.32 {d18}, [%[b]]\n\t"
+         "vld1.32 {d20, d21, d22}, [%[to]]\n\t"
+         "vadd.f32 q10, q10, q8\n\t"
+         "vadd.f32 d22, d22, d18\n\t"
+         "vst1.32 {d20, d21, d22}, [%[to]]"
+         : "+m"(*(float (*)[6]) to)
+         : [to] "r"(to), [a] "r"(a), [b] "r"(b), "m"(*(const float (*)[4]) a), "m"(*(const float (*)[2]) b)
+         : "d16", "d17", "d18", "d20", "d21", "d22");
+}
+// to[k] += a[k] for k < 4, or k < 2 (addTwo), in NEON: the sums foldLoop adds into twice, in asm as addSpan.
+inline void addFour (float* to, const float* a)
+{
+    asm ("vld1.32 {d16, d17}, [%[a]]\n\t"
+         "vld1.32 {d18, d19}, [%[to]]\n\t"
+         "vadd.f32 q9, q9, q8\n\t"
+         "vst1.32 {d18, d19}, [%[to]]"
+         : "+m"(*(float (*)[4]) to)
+         : [to] "r"(to), [a] "r"(a), "m"(*(const float (*)[4]) a)
+         : "d16", "d17", "d18", "d19");
+}
+inline void addTwo (float* to, const float* a)
+{
+    asm ("vld1.32 {d16}, [%[a]]\n\t"
+         "vld1.32 {d18}, [%[to]]\n\t"
+         "vadd.f32 d18, d18, d16\n\t"
+         "vst1.32 {d18}, [%[to]]"
+         : "+m"(*(float (*)[2]) to)
+         : [to] "r"(to), [a] "r"(a), "m"(*(const float (*)[2]) a)
+         : "d16", "d18");
+}
+// Its constants, in the order foldResiduals loads them: each the forms' above.
+alignas (16) inline constexpr float foldResidualConstants[80] = {
+    -1.0f / 30240.0f, 1.0f / 4320.0f, -1.0f / 720.0f, -1.0f / 240.0f, 1.0f / 1080.0f, 5.0f / 144.0f,
+    -1.0f / 12.0f, 17.0f / 240.0f, -23.0f / 1008.0f, -1.0f / 40.0f, 7.0f / 1080.0f, 5.0f / 36.0f,
+    -0.25f, 17.0f / 120.0f, -1.0f / 8.0f, 7.0f / 180.0f, 5.0f / 12.0f, -0.5f,
+    17.0f / 120.0f, 7.0f / 1440.0f, -11.0f / 30240.0f, -13.0f / 480.0f, 23.0f / 288.0f, -37.0f / 288.0f,
+    47.0f / 480.0f, -13.0f / 1440.0f, -31.0f / 1440.0f, 7.0f / 240.0f, -11.0f / 4320.0f, -13.0f / 96.0f,
+    23.0f / 72.0f, -37.0f / 96.0f, 47.0f / 240.0f, -13.0f / 1440.0f, 7.0f / 48.0f, -11.0f / 720.0f,
+    -13.0f / 24.0f, 23.0f / 24.0f, -37.0f / 48.0f, 47.0f / 240.0f, 7.0f / 1440.0f, -11.0f / 30240.0f,
+    -13.0f / 480.0f, 23.0f / 288.0f, -37.0f / 288.0f, 47.0f / 480.0f, -13.0f / 1440.0f, -31.0f / 1440.0f,
+    7.0f / 240.0f, -11.0f / 4320.0f, -13.0f / 96.0f, 23.0f / 72.0f, -37.0f / 96.0f, 47.0f / 240.0f,
+    -13.0f / 1440.0f, 7.0f / 48.0f, -11.0f / 720.0f, -13.0f / 24.0f, 23.0f / 24.0f, -37.0f / 48.0f,
+    47.0f / 240.0f, -1.0f / 240.0f, 1.0f / 1080.0f, 5.0f / 144.0f, -1.0f / 12.0f, 17.0f / 240.0f,
+    -23.0f / 1008.0f, -1.0f / 40.0f, 7.0f / 1080.0f, 5.0f / 36.0f, -0.25f, 17.0f / 120.0f,
+    -1.0f / 8.0f, 7.0f / 180.0f, 5.0f / 12.0f, -0.5f, 17.0f / 120.0f, -1.0f / 30240.0f,
+    1.0f / 4320.0f, -1.0f / 720.0f,
+};
+// The forms above for four corners, each step a splat of its constant then the forms' multiply-add, in their order:
+// k3 jerk, then k2 curve, then k1 ramp, for steps 0 (Outer on y), 3 (Inner on y), 4 (Middle on 1 + y), 1 (Middle
+// on 1 + u), 2 (Inner on u) and 5 (Outer on u), u = 1 - y. In asm with the registers by hand: GCC spilled about
+// half of the intrinsic form's 420 instructions and loaded each constant in two halves. q0 to q5 the steps, q8 to
+// q10 y and its powers (then u's), q11 and q12 the polynomials, q13 to q15 k1 to k3.
+__attribute__ ((noinline, pure)) inline Spans foldResiduals (const Corners& c, float in, float e2, float e3)
+{
+    Spans out;
+    const float* k = foldResidualConstants;
+    const float* from = c.y;
+    float* o = out.a;
+    asm ("vld1.32 {d16-d19}, [%[c]]!\n\t"
+         "vld1.32 {d28-d31}, [%[c]]\n\t"
+         "vdup.32 q11, %[in]\n\t"
+         "vmul.f32 q13, q9, q11\n\t"
+         "vdup.32 q11, %[e2]\n\t"
+         "vmul.f32 q14, q14, q11\n\t"
+         "vdup.32 q11, %[e3]\n\t"
+         "vmul.f32 q15, q15, q11\n\t"
+         "vmul.f32 q9, q8, q8\n\t"
+         "vmul.f32 q10, q9, q9\n\t"
+         "vmul.f32 q11, q10, q9\n\t"
+         "vmul.f32 q11, q11, q8\n\t"
+         "vld1.32 {d24[], d25[]}, [%[k]]!\n\t"
+         "vmul.f32 q11, q11, q12\n\t"
+         "vmul.f32 q0, q15, q11\n\t"
+         "vmul.f32 q11, q10, q9\n\t"
+         "vld1.32 {d24[], d25[]}, [%[k]]!\n\t"
+         "vmul.f32 q11, q11, q12\n\t"
+         "vmls.f32 q0, q14, q11\n\t"
+         "vmul.f32 q11, q10, q8\n\t"
+         "vld1.32 {d24[], d25[]}, [%[k]]!\n\t"
+         "vmul.f32 q11, q11, q12\n\t"
+         "vmla.f32 q0, q13, q11\n\t"
+         "vld1.32 {d22[], d23[]}, [%[k]]!\n\t"
+         "vld1.32 {d24[], d25[]}, [%[k]]!\n\t"
+         "vmla.f32 q11, q8, q12\n\t"
+         "vld1.32 {d24[], d25[]}, [%[k]]!\n\t"
+         "vmla.f32 q12, q9, q11\n\t"
+         "vld1.32 {d22[], d23[]}, [%[k]]!\n\t"
+         "vmla.f32 q11, q8, q12\n\t"
+         "vld1.32 {d24[], d25[]}, [%[k]]!\n\t"
+         "vmla.f32 q12, q8, q11\n\t"
+         "vld1.32 {d22[], d23[]}, [%[k]]!\n\t"
+         "vmla.f32 q11, q9, q12\n\t"
+         "vmul.f32 q3, q15, q11\n\t"
+         "vld1.32 {d22[], d23[]}, [%[k]]!\n\t"
+         "vld1.32 {d24[], d25[]}, [%[k]]!\n\t"
+         "vmla.f32 q11, q8, q12\n\t"
+         "vld1.32 {d24[], d25[]}, [%[k]]!\n\t"
+         "vmla.f32 q12, q9, q11\n\t"
+         "vld1.32 {d22[], d23[]}, [%[k]]!\n\t"
+         "vmla.f32 q11, q8, q12\n\t"
+         "vld1.32 {d24[], d25[]}, [%[k]]!\n\t"
+         "vmla.f32 q12, q8, q11\n\t"
+         "vmul.f32 q11, q8, q12\n\t"
+         "vmla.f32 q3, q14, q11\n\t"
+         "vld1.32 {d22[], d23[]}, [%[k]]!\n\t"
+         "vld1.32 {d24[], d25[]}, [%[k]]!\n\t"
+         "vmla.f32 q11, q8, q12\n\t"
+         "vld1.32 {d24[], d25[]}, [%[k]]!\n\t"
+         "vmla.f32 q12, q9, q11\n\t"
+         "vld1.32 {d22[], d23[]}, [%[k]]!\n\t"
+         "vmla.f32 q11, q8, q12\n\t"
+         "vld1.32 {d24[], d25[]}, [%[k]]!\n\t"
+         "vmla.f32 q12, q8, q11\n\t"
+         "vmla.f32 q3, q13, q12\n\t"
+         "vmov.f32 q11, #1.0\n\t"
+         "vadd.f32 q10, q11, q8\n\t"
+         "vsub.f32 q8, q11, q8\n\t"
+         "vld1.32 {d22[], d23[]}, [%[k]]!\n\t"
+         "vld1.32 {d24[], d25[]}, [%[k]]!\n\t"
+         "vmla.f32 q11, q10, q12\n\t"
+         "vld1.32 {d24[], d25[]}, [%[k]]!\n\t"
+         "vmla.f32 q12, q10, q11\n\t"
+         "vld1.32 {d22[], d23[]}, [%[k]]!\n\t"
+         "vmla.f32 q11, q10, q12\n\t"
+         "vld1.32 {d24[], d25[]}, [%[k]]!\n\t"
+         "vmla.f32 q12, q10, q11\n\t"
+         "vld1.32 {d22[], d23[]}, [%[k]]!\n\t"
+         "vmla.f32 q11, q10, q12\n\t"
+         "vld1.32 {d24[], d25[]}, [%[k]]!\n\t"
+         "vmla.f32 q12, q10, q11\n\t"
+         "vld1.32 {d22[], d23[]}, [%[k]]!\n\t"
+         "vmla.f32 q11, q10, q12\n\t"
+         "vmul.f32 q4, q15, q11\n\t"
+         "vld1.32 {d22[], d23[]}, [%[k]]!\n\t"
+         "vld1.32 {d24[], d25[]}, [%[k]]!\n\t"
+         "vmla.f32 q11, q10, q12\n\t"
+         "vld1.32 {d24[], d25[]}, [%[k]]!\n\t"
+         "vmla.f32 q12, q10, q11\n\t"
+         "vld1.32 {d22[], d23[]}, [%[k]]!\n\t"
+         "vmla.f32 q11, q10, q12\n\t"
+         "vld1.32 {d24[], d25[]}, [%[k]]!\n\t"
+         "vmla.f32 q12, q10, q11\n\t"
+         "vld1.32 {d22[], d23[]}, [%[k]]!\n\t"
+         "vmla.f32 q11, q10, q12\n\t"
+         "vld1.32 {d24[], d25[]}, [%[k]]!\n\t"
+         "vmla.f32 q12, q10, q11\n\t"
+         "vmla.f32 q4, q14, q12\n\t"
+         "vld1.32 {d22[], d23[]}, [%[k]]!\n\t"
+         "vld1.32 {d24[], d25[]}, [%[k]]!\n\t"
+         "vmla.f32 q11, q10, q12\n\t"
+         "vld1.32 {d24[], d25[]}, [%[k]]!\n\t"
+         "vmla.f32 q12, q10, q11\n\t"
+         "vld1.32 {d22[], d23[]}, [%[k]]!\n\t"
+         "vmla.f32 q11, q10, q12\n\t"
+         "vld1.32 {d24[], d25[]}, [%[k]]!\n\t"
+         "vmla.f32 q12, q10, q11\n\t"
+         "vld1.32 {d22[], d23[]}, [%[k]]!\n\t"
+         "vmla.f32 q11, q10, q12\n\t"
+         "vmla.f32 q4, q13, q11\n\t"
+         "vmov.f32 q11, #1.0\n\t"
+         "vadd.f32 q10, q11, q8\n\t"
+         "vld1.32 {d22[], d23[]}, [%[k]]!\n\t"
+         "vld1.32 {d24[], d25[]}, [%[k]]!\n\t"
+         "vmla.f32 q11, q10, q12\n\t"
+         "vld1.32 {d24[], d25[]}, [%[k]]!\n\t"
+         "vmla.f32 q12, q10, q11\n\t"
+         "vld1.32 {d22[], d23[]}, [%[k]]!\n\t"
+         "vmla.f32 q11, q10, q12\n\t"
+         "vld1.32 {d24[], d25[]}, [%[k]]!\n\t"
+         "vmla.f32 q12, q10, q11\n\t"
+         "vld1.32 {d22[], d23[]}, [%[k]]!\n\t"
+         "vmla.f32 q11, q10, q12\n\t"
+         "vld1.32 {d24[], d25[]}, [%[k]]!\n\t"
+         "vmla.f32 q12, q10, q11\n\t"
+         "vld1.32 {d22[], d23[]}, [%[k]]!\n\t"
+         "vmla.f32 q11, q10, q12\n\t"
+         "vmul.f32 q1, q15, q11\n\t"
+         "vld1.32 {d22[], d23[]}, [%[k]]!\n\t"
+         "vld1.32 {d24[], d25[]}, [%[k]]!\n\t"
+         "vmla.f32 q11, q10, q12\n\t"
+         "vld1.32 {d24[], d25[]}, [%[k]]!\n\t"
+         "vmla.f32 q12, q10, q11\n\t"
+         "vld1.32 {d22[], d23[]}, [%[k]]!\n\t"
+         "vmla.f32 q11, q10, q12\n\t"
+         "vld1.32 {d24[], d25[]}, [%[k]]!\n\t"
+         "vmla.f32 q12, q10, q11\n\t"
+         "vld1.32 {d22[], d23[]}, [%[k]]!\n\t"
+         "vmla.f32 q11, q10, q12\n\t"
+         "vld1.32 {d24[], d25[]}, [%[k]]!\n\t"
+         "vmla.f32 q12, q10, q11\n\t"
+         "vmls.f32 q1, q14, q12\n\t"
+         "vld1.32 {d22[], d23[]}, [%[k]]!\n\t"
+         "vld1.32 {d24[], d25[]}, [%[k]]!\n\t"
+         "vmla.f32 q11, q10, q12\n\t"
+         "vld1.32 {d24[], d25[]}, [%[k]]!\n\t"
+         "vmla.f32 q12, q10, q11\n\t"
+         "vld1.32 {d22[], d23[]}, [%[k]]!\n\t"
+         "vmla.f32 q11, q10, q12\n\t"
+         "vld1.32 {d24[], d25[]}, [%[k]]!\n\t"
+         "vmla.f32 q12, q10, q11\n\t"
+         "vld1.32 {d22[], d23[]}, [%[k]]!\n\t"
+         "vmla.f32 q11, q10, q12\n\t"
+         "vmla.f32 q1, q13, q11\n\t"
+         "vmul.f32 q9, q8, q8\n\t"
+         "vld1.32 {d22[], d23[]}, [%[k]]!\n\t"
+         "vld1.32 {d24[], d25[]}, [%[k]]!\n\t"
+         "vmla.f32 q11, q8, q12\n\t"
+         "vld1.32 {d24[], d25[]}, [%[k]]!\n\t"
+         "vmla.f32 q12, q9, q11\n\t"
+         "vld1.32 {d22[], d23[]}, [%[k]]!\n\t"
+         "vmla.f32 q11, q8, q12\n\t"
+         "vld1.32 {d24[], d25[]}, [%[k]]!\n\t"
+         "vmla.f32 q12, q8, q11\n\t"
+         "vld1.32 {d22[], d23[]}, [%[k]]!\n\t"
+         "vmla.f32 q11, q9, q12\n\t"
+         "vmul.f32 q2, q15, q11\n\t"
+         "vld1.32 {d22[], d23[]}, [%[k]]!\n\t"
+         "vld1.32 {d24[], d25[]}, [%[k]]!\n\t"
+         "vmla.f32 q11, q8, q12\n\t"
+         "vld1.32 {d24[], d25[]}, [%[k]]!\n\t"
+         "vmla.f32 q12, q9, q11\n\t"
+         "vld1.32 {d22[], d23[]}, [%[k]]!\n\t"
+         "vmla.f32 q11, q8, q12\n\t"
+         "vld1.32 {d24[], d25[]}, [%[k]]!\n\t"
+         "vmla.f32 q12, q8, q11\n\t"
+         "vmul.f32 q11, q8, q12\n\t"
+         "vmls.f32 q2, q14, q11\n\t"
+         "vld1.32 {d22[], d23[]}, [%[k]]!\n\t"
+         "vld1.32 {d24[], d25[]}, [%[k]]!\n\t"
+         "vmla.f32 q11, q8, q12\n\t"
+         "vld1.32 {d24[], d25[]}, [%[k]]!\n\t"
+         "vmla.f32 q12, q9, q11\n\t"
+         "vld1.32 {d22[], d23[]}, [%[k]]!\n\t"
+         "vmla.f32 q11, q8, q12\n\t"
+         "vld1.32 {d24[], d25[]}, [%[k]]!\n\t"
+         "vmla.f32 q12, q8, q11\n\t"
+         "vmla.f32 q2, q13, q12\n\t"
+         "vmul.f32 q10, q9, q9\n\t"
+         "vmul.f32 q11, q10, q9\n\t"
+         "vmul.f32 q11, q11, q8\n\t"
+         "vld1.32 {d24[], d25[]}, [%[k]]!\n\t"
+         "vmul.f32 q11, q11, q12\n\t"
+         "vmul.f32 q5, q15, q11\n\t"
+         "vmul.f32 q11, q10, q9\n\t"
+         "vld1.32 {d24[], d25[]}, [%[k]]!\n\t"
+         "vmul.f32 q11, q11, q12\n\t"
+         "vmla.f32 q5, q14, q11\n\t"
+         "vmul.f32 q11, q10, q8\n\t"
+         "vld1.32 {d24[], d25[]}, [%[k]]!\n\t"
+         "vmul.f32 q11, q11, q12\n\t"
+         "vmla.f32 q5, q13, q11\n\t"
+         "vst4.32 {d0, d2, d4, d6}, [%[o]]!\n\t"
+         "vst4.32 {d1, d3, d5, d7}, [%[o]]!\n\t"
+         "vst2.32 {d8, d10}, [%[o]]!\n\t"
+         "vst2.32 {d9, d11}, [%[o]]\n\t"
+         : "=m"(out), [k] "+r"(k), [c] "+r"(from), [o] "+r"(o)
+         : [in] "r"(in), [e2] "r"(e2), [e3] "r"(e3), "m"(c), "m"(foldResidualConstants)
+         : "d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7", "d8", "d9", "d10", "d11", "d16", "d17", "d18", "d19", "d20",
+           "d21", "d22", "d23", "d24", "d25", "d26", "d27", "d28", "d29", "d30", "d31");
+    return out;
+}
+
+// Drone's and Strings' corners: blamp6Six times k1 = d1 in, as smooth () works them out, four corners at a time.
+struct Ramps
+{
+    float y[4], d1[4];
+};
+__attribute__ ((noinline, pure)) inline Spans rampResiduals (const Ramps& c, float in)
 {
     float32x4_t r[6];
-};
-__attribute__ ((noinline, pure)) inline Residuals foldResiduals (const Corners& c, float in, float e2, float e3)
+    const float32x4_t y = vld1q_f32 (c.y), k1 = vmulq_n_f32 (vld1q_f32 (c.d1), in);
+    const float32x4_t y2 = vmulq_f32 (y, y), y4 = vmulq_f32 (y2, y2);
+    r[0] = vmulq_f32 (rampOuter (y, y4), k1);
+    r[3] = vmulq_f32 (rampInner (y, y2), k1);
+    r[4] = vmulq_f32 (rampMiddle (vaddq_f32 (dup (1.0f), y)), k1);
+    const float32x4_t u = vsubq_f32 (dup (1.0f), y), u2 = vmulq_f32 (u, u), u4 = vmulq_f32 (u2, u2);
+    r[1] = vmulq_f32 (rampMiddle (vaddq_f32 (dup (1.0f), u)), k1);
+    r[2] = vmulq_f32 (rampInner (u, u2), k1);
+    r[5] = vmulq_f32 (rampOuter (u, u4), k1);
+    return spans (r);
+}
+
+// a > b in each lane. GCC 11 writes its float compares (vcgtq_f32 and the rest) as C vector compares, which it works
+// out one lane at a time with the scalar unit; this is the one NEON instruction.
+inline uint32x4_t greater (float32x4_t a, float32x4_t b)
 {
-    Residuals out;
-    float32x4_t (&r)[6] = out.r;
-    const float32x4_t y = vld1q_f32 (c.y), k1 = vmulq_n_f32 (vld1q_f32 (c.d1), in), k2 = vmulq_n_f32 (vld1q_f32 (c.d2), e2),
-                      k3 = vmulq_n_f32 (vld1q_f32 (c.d3), e3);
-    auto sum = [&] (float32x4_t ramp, float32x4_t curve, float32x4_t jerk) { return vmlaq_f32 (vmlaq_f32 (vmulq_f32 (k3, jerk), k2, curve), k1, ramp); };
-    auto less = [&] (float32x4_t ramp, float32x4_t curve, float32x4_t jerk) { return vmlaq_f32 (vmlsq_f32 (vmulq_f32 (k3, jerk), k2, curve), k1, ramp); };
-    {
-        const float32x4_t y2 = vmulq_f32 (y, y), y4 = vmulq_f32 (y2, y2), y1 = vaddq_f32 (dup (1.0f), y);
-        r[0] = less (rampOuter (y, y4), curveOuter (y2, y4), jerkOuter (y, y2, y4));
-        r[3] = sum (rampInner (y, y2), curveInner (y, y2), jerkInner (y, y2));
-        r[4] = sum (rampMiddle (y1), curveMiddle (y1), jerkMiddle (y1));
-    }
-    const float32x4_t u = vsubq_f32 (dup (1.0f), y), u2 = vmulq_f32 (u, u), u4 = vmulq_f32 (u2, u2), u1 = vaddq_f32 (dup (1.0f), u);
-    r[1] = less (rampMiddle (u1), curveMiddle (u1), jerkMiddle (u1));
-    r[2] = less (rampInner (u, u2), curveInner (u, u2), jerkInner (u, u2));
-    r[5] = sum (rampOuter (u, u4), curveOuter (u2, u4), jerkOuter (u, u2, u4));
-    return out;
+    uint32x4_t r;
+    asm ("vcgt.f32 %q0, %q1, %q2" : "=w"(r) : "w"(a), "w"(b));
+    return r;
+}
+// sinTurns and foldTri, four at a time, each lane the scalar form's operations in its order.
+inline float32x4_t sinTurns (float32x4_t t)
+{
+    float32x4_t x = vbslq_f32 (greater (dup (0.5f), t), t, vsubq_f32 (t, dup (1.0f)));
+    x = vbslq_f32 (greater (x, dup (0.25f)), vsubq_f32 (dup (0.5f), x), vbslq_f32 (greater (dup (-0.25f), x), vsubq_f32 (dup (-0.5f), x), x));
+    const float32x4_t z = vmulq_f32 (x, dup (6.2831853f)), z2 = vmulq_f32 (z, z);
+    float32x4_t s = mla (-1.9841270e-4f, z2, dup (2.7557319e-6f));
+    s = mla (8.3333333e-3f, z2, s);
+    s = mla (-1.6666667e-1f, z2, s);
+    s = mla (1.0f, z2, s);
+    return vmulq_f32 (z, s);
+}
+inline float32x4_t foldTri (float32x4_t u)
+{
+    float32x4_t w = vaddq_f32 (u, dup (9.0f));
+    w = vsubq_f32 (w, vmulq_f32 (dup (4.0f), vcvtq_f32_s32 (vcvtq_s32_f32 (vmulq_f32 (w, dup (0.25f))))));
+    return vsubq_f32 (dup (1.0f), vabsq_f32 (vsubq_f32 (w, dup (2.0f))));
 }
 } // namespace neon
 #endif

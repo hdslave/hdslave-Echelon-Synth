@@ -751,8 +751,14 @@ private:
     float tank[tankSize] {};
     int tankWrite = 0, tankLength = 1780, tapLeft = 1022, tapRight = 1425;
     float tankModDepth = 12.0f, tankModPhase = 0.0f, tankModInc = 0.0f;
+#if ECHELON_NEON32
+    // disperse's state, the ring's on ARMv7: [k + 1][2] to [k + 1][4] the last three outputs of stage k, oldest first
+    // ([0] those of the inputs); [k][0], [1] and [5] to [7] are written past and not read.
+    float dispersionPast[dispersionStages + 1][8] {};
+#else
     float apX[dispersionStages][4] {}, apY[dispersionStages][4] {};
     int apAt = 0;
+#endif
     float tankDamp = 0.0f, tankLp = 0.0f, dcX = 0.0f, dcY = 0.0f, tankGain = 0.0f, satOffset = 0.0f;
     static constexpr float satBias = 0.2f;
     float springWidthNow = 0.6f;
@@ -1910,8 +1916,12 @@ private:
     void clearTank()
     {
         std::memset (tank, 0, sizeof (tank));
+#if ECHELON_NEON32
+        std::memset (dispersionPast, 0, sizeof (dispersionPast));
+#else
         std::memset (apX, 0, sizeof (apX));
         std::memset (apY, 0, sizeof (apY));
+#endif
         tankLp = dcX = dcY = 0.0f;
         returnSample = 0.0f;
     }
@@ -1976,14 +1986,37 @@ private:
             }
             modPhase = p;
         }
-        for (uint32_t i = 0; i < n; ++i)
-            out[i] = 0.0f;
         // Organ, Strings and Drone: their slots add into steps at twice the rate, brought back to it after.
         const bool twiceRate = twiceRateModel (built);
         float twice[2 * tickFrames];
+#if ECHELON_NEON32
+        // out and twice cleared whole by NEON stores, not a memset through the PLT (out is renderSegment's osc,
+        // tickFrames long); in asm, so GCC sees that only they are written.
+        static_assert (sizeof (twice) == 8 * 16 && tickFrames * sizeof (float) == 4 * 16);
+        {
+            float* z = out;
+            asm ("vmov.i32 q8, #0\n\t"
+                 ".rept 4\n\tvst1.32 {d16, d17}, [%[z]]!\n\t.endr"
+                 : "=m"(*(float (*)[tickFrames]) out), [z] "+r"(z)
+                 :
+                 : "d16", "d17");
+        }
+        if (twiceRate)
+        {
+            float* z = twice;
+            asm ("vmov.i32 q8, #0\n\t"
+                 ".rept 8\n\tvst1.32 {d16, d17}, [%[z]]!\n\t.endr"
+                 : "=m"(twice), [z] "+r"(z)
+                 :
+                 : "d16", "d17");
+        }
+#else
+        for (uint32_t i = 0; i < n; ++i)
+            out[i] = 0.0f;
         if (twiceRate)
             for (uint32_t i = 0; i < 2 * n; ++i)
                 twice[i] = 0.0f;
+#endif
         float top[tickFrames];
         // One loop a model (the model chosen once a slot, not each sample).
         for (int s = 0; s < slotCount; ++s)
@@ -2009,9 +2042,15 @@ private:
             topNow[s] = tn;
             switch (built)
             {
+#if ECHELON_NEON32
+                case Model::organ: foldSlot<Model::organ> (s, twice, n, gs); break;
+                case Model::strings: foldSlot<Model::strings> (s, twice, n, gs); break;
+                case Model::drone: foldSlot<Model::drone> (s, twice, n, gs); break;
+#else
                 case Model::organ: foldLoop<Model::organ> (s, twice, n, gs); break;
                 case Model::strings: foldLoop<Model::strings> (s, twice, n, gs); break;
                 case Model::drone: foldLoop<Model::drone> (s, twice, n, gs); break;
+#endif
                 case Model::reed: slotLoop<Model::reed> (s, out, n, mod, gs); break;
                 case Model::metal: slotLoop<Model::metal> (s, out, n, mod, gs); break;
                 case Model::chiptune: slotLoop<Model::chiptune> (s, out, n, mod, gs); break;
@@ -2048,6 +2087,15 @@ private:
         const float in = inc[s], inb = incB[s], idt = invInc[s], gi = grainInc[s], w = pwmWidth[s], dc = pwmDc[s];
         const float idtb = invIncB[s], cw = cornerWeight[s];
         (void) mod, (void) inb, (void) idt, (void) gi, (void) w, (void) dc, (void) g, (void) idtb, (void) cw;
+#if ECHELON_NEON32
+        // Noise's place and step, and Reed's folder's last sample, held over the loop: GCC takes the store to out for
+        // one that might change them.
+        int noiseAt = noisePlace[s];
+        float noiseFrom = noiseSteps[s];
+        const float noiseInc = noiseStepInc[s], noiseInv = noiseInvInc[s];
+        float prevU = foldPrevU[s], prevF = foldPrevF[s], prevX = foldPrevX[s];
+        (void) noiseInc, (void) noiseInv, (void) prevU, (void) prevF, (void) prevX;
+#endif
         for (uint32_t i = 0; i < n; ++i)
         {
             float x;
@@ -2069,6 +2117,16 @@ private:
                 // anti-aliased form there is the mean of this sample and the last, so both paths agree.
                 const float u = g * raw;
                 const dsp::Fold f = dsp::fold (u);
+#if ECHELON_NEON32
+                const float du = u - prevU;
+                if (g <= 1.0f)
+                    x = 0.5f * (raw + prevX);
+                else if (du > 1.0e-3f || du < -1.0e-3f)
+                    x = (f.integral - prevF) / du;
+                else
+                    x = dsp::fold (0.5f * (u + prevU)).tri;
+                prevU = u, prevF = f.integral, prevX = raw;
+#else
                 const float du = u - foldPrevU[s];
                 if (g <= 1.0f)
                     x = 0.5f * (raw + foldPrevX[s]);
@@ -2077,6 +2135,7 @@ private:
                 else
                     x = dsp::fold (0.5f * (u + foldPrevU[s])).tri;
                 foldPrevU[s] = u, foldPrevF[s] = f.integral, foldPrevX[s] = raw;
+#endif
             }
             else if constexpr (M == Model::chiptune)
             {
@@ -2104,13 +2163,23 @@ private:
             {
                 // The register's mean over the sample, not its value at one point of it (its steps fall between
                 // samples), less its sequence's mean: the running sum where the sample ends less where it began.
+#if ECHELON_NEON32
+                const int at = noiseAt;
+                const float from = noiseFrom, to = from + noiseInc;
+#else
                 const int at = noisePlace[s];
                 const float from = noiseSteps[s], to = from + noiseStepInc[s];
+#endif
                 const int steps = (int) to, end = at + steps;
                 const float left = to - (float) steps;
                 const float area = (noiseTable.sum[end] + left * noiseTable.level[end]) - (noiseTable.sum[at] + from * noiseTable.level[at]);
+#if ECHELON_NEON32
+                x = area * noiseInv - noiseMean;
+                noiseAt = end >= noisePeriod ? end - noisePeriod : end, noiseFrom = left;
+#else
                 x = area * noiseInvInc[s] - noiseMean;
                 noisePlace[s] = end >= noisePeriod ? end - noisePeriod : end, noiseSteps[s] = left;
+#endif
             }
             p += in;
             if (p >= 1.0f)
@@ -2118,6 +2187,12 @@ private:
             out[i] += gs != nullptr ? x * gs[i] : x;
         }
         phase[s] = p, phaseB[s] = pb, grainPhase[s] = gp;
+#if ECHELON_NEON32
+        if constexpr (M == Model::noise)
+            noisePlace[s] = noiseAt, noiseSteps[s] = noiseFrom;
+        if constexpr (M == Model::reed)
+            foldPrevU[s] = prevU, foldPrevF[s] = prevF, foldPrevX[s] = prevX;
+#endif
     }
 
     // One slot of Organ, Strings or Drone over a segment, in steps of half a sample: 2n steps added into twice (times
@@ -2130,21 +2205,26 @@ private:
     // that passes it, which a block's edge never changes: the residual's steps past this segment are carried to the
     // next (foldCarry), and the corners passed in the two steps after it are added here to this segment's last steps,
     // from the phase as the next segment will move it. A block of any size therefore gives the same output.
-    // Four: Organ's corners smoothed four at a time (smoothFour), where the FPSCR rounds as NEON does (ARMv7 only).
+    // Four (ARMv7 only), where the FPSCR rounds as NEON does: the corners smoothed four at a time (smoothFour for
+    // Organ, rampFour for Drone and Strings) and the steps' waves worked out four at a time (waveFour).
+#if ECHELON_NEON32
+    // Where the FPSCR rounds as NEON does (the plug-in sets flush-to-zero for each block), the steps go four at a time,
+    // and the corners. Chosen here, before either loop's prologue (it saves seventeen registers and opens 4 KiB).
+    template <Model M>
+    __attribute__ ((noinline)) void foldSlot (int s, float* twice, uint32_t n, const float* gs)
+    {
+        if (dsp::neon::roundsAsScalar())
+            foldLoop<M, true> (s, twice, n, gs);
+        else
+            foldLoop<M, false> (s, twice, n, gs);
+    }
+#endif
     template <Model M, bool Four = false>
+#if ECHELON_NEON32
+    __attribute__ ((noinline))
+#endif
     void foldLoop (int s, float* twice, uint32_t n, const float* gs)
     {
-#if ECHELON_NEON32
-        if constexpr (M == Model::organ && ! Four)
-        {
-            // Where the FPSCR flushes denormals to zero and rounds to nearest, as NEON does (the plug-in sets
-            // flush-to-zero for each block), Organ's corners go four at a time.
-            uint32_t fpscr;
-            asm volatile ("vmrs %0, fpscr" : "=r"(fpscr));
-            if ((fpscr & ((1u << 24) | (3u << 22))) == (1u << 24))
-                return foldLoop<M, true> (s, twice, n, gs);
-        }
-#endif
         const float g = foldGain;
         const bool folded = g > 1.0f;
         const float in = 0.5f * inc[s], idt = 1.0f / in;
@@ -2160,8 +2240,9 @@ private:
         };
         Passed passed[(2 * tickFrames + 2) * (foldCornerMax + 1)];
         int count = 0;
-        // ci is the first corner past p, and stop the next corner's place or the turn's, whichever comes first.
-        auto move = [&] (float& p, int& ci, float& stop, int j) {
+        // ci is the first corner past p, and stop the next corner's place or the turn's, whichever comes first. Out of
+        // line (Strings' was on the SP-16), p, ci and stop go through memory at every step.
+        auto move = [&] (float& p, int& ci, float& stop, int j) ECHELON_NEON32_INLINE {
             const float q = p + in;
             if (q < stop)
             {
@@ -2192,6 +2273,13 @@ private:
             ++ci;
         float stop = std::min (list[ci].at, 1.0f);
         float wave[2 * tickFrames];
+#if ECHELON_NEON32
+        float at[2 * tickFrames + 2]; // Four: the phase at each step, for waveFour
+        if constexpr (Four)
+            for (int j = 0; j < steps; ++j)
+                at[j] = p, move (p, ci, stop, j);
+        else
+#endif
         for (int j = 0; j < steps; ++j)
         {
             float y;
@@ -2220,7 +2308,22 @@ private:
 
         // The residuals, step j at corr[j + 3]: from three steps before the segment (already heard, thrown away) to
         // five after it.
+#if ECHELON_NEON32
+        // Cleared by eleven NEON stores: GCC's {} calls memset through the PLT for each slot's segment. In asm, and not
+        // with vst1q_f32, so GCC sees that only corr is written (it takes NEON's builtins for writes anywhere).
+        float corr[2 * tickFrames + 12];
+        static_assert (sizeof (corr) == 11 * 16);
+        {
+            float* z = corr;
+            asm ("vmov.i32 q8, #0\n\t"
+                 ".rept 11\n\tvst1.32 {d16, d17}, [%[z]]!\n\t.endr"
+                 : "=m"(corr), [z] "+r"(z)
+                 :
+                 : "d16", "d17");
+        }
+#else
         float corr[2 * tickFrames + 9] {};
+#endif
         if (foldCarryAt[s] == frameNow)
             corr[3] = foldCarry[s][0], corr[4] = foldCarry[s][1], corr[5] = foldCarry[s][2];
         const float e2 = in * in, e3 = e2 * in, jump = -2.0f * foldTop; // Strings: from fold (g) to -fold (g)
@@ -2258,16 +2361,35 @@ private:
         {
             // Two or more corners four at a time, each the scalar form to the bit; a lone one, or one left, as smooth ().
             auto smoothAll = [&] (int from, int to) {
-                int i = from;
-                if (to - from >= 2)
-                    i = smoothFour (passed, from, to, list, corr, in, e2, e3);
-                if (i < to)
-                    smooth (passed[i]);
+                if constexpr (M == Model::organ)
+                {
+                    int i = from;
+                    if (to - from >= 2)
+                        i = smoothFour (passed, from, to, list, corr, in, e2, e3);
+                    if (i < to)
+                        smooth (passed[i]);
+                }
+                else
+                    for (int i = from; i < to;)
+                    {
+                        if (to - i >= 2)
+                            i = rampFour<M> (passed, i, to, list, corr, in);
+                        if (i < to)
+                            smooth (passed[i++]);
+                    }
             };
             smoothAll (0, own);
             foldCarry[s][0] = corr[steps + 3], foldCarry[s][1] = corr[steps + 4], foldCarry[s][2] = corr[steps + 5];
             foldCarryAt[s] = frameNow + (int64_t) n;
             smoothAll (own, count);
+            at[steps] = at[steps + 1] = 0.0f; // read by waveFour's last four when steps leaves two
+            const FourSums v = waveFour<M> (at, steps, g, folded, corr, gs);
+            int j = 0;
+            for (; j + 4 <= steps; j += 4)
+                dsp::neon::addFour (twice + j, v.v + j);
+            if (j < steps)
+                dsp::neon::addTwo (twice + j, v.v + j);
+            return;
         }
         else
 #endif
@@ -2288,11 +2410,78 @@ private:
     }
 
 #if ECHELON_NEON32
+    // foldLoop's last loop four steps at a time on NEON: each step's folded wave from its phase (at), plus its
+    // residual, times its Chord gain when gs is given, each lane the scalar form to the bit; foldLoop adds them into
+    // twice. Out of line and pure, as foldResiduals, so GCC sees it write nothing but its result.
+    struct FourSums
+    {
+        float v[2 * tickFrames + 2];
+    };
+    template <Model M>
+    __attribute__ ((noinline, pure)) static FourSums waveFour (const float* at, int steps, float g, bool folded, const float* corr, const float* gs)
+    {
+        FourSums out;
+        using dsp::neon::dup;
+        for (int j = 0; j < steps; j += 4)
+        {
+            const float32x4_t p = vld1q_f32 (at + j);
+            float32x4_t y;
+            if constexpr (M == Model::organ)
+                y = dsp::neon::sinTurns (p);
+            else if constexpr (M == Model::strings)
+                y = vsubq_f32 (vmulq_f32 (dup (2.0f), p), dup (1.0f));
+            else
+            {
+                const float32x4_t four = vmulq_f32 (dup (4.0f), p);
+                y = vbslq_f32 (dsp::neon::greater (dup (0.5f), p), vsubq_f32 (four, dup (1.0f)), vsubq_f32 (dup (3.0f), four));
+            }
+            y = folded ? dsp::neon::foldTri (vmulq_n_f32 (y, g)) : y;
+            float32x4_t v = vaddq_f32 (y, vld1q_f32 (corr + j + 3));
+            if (gs != nullptr)
+            {
+                const float32x2_t two = j + 2 < steps ? vld1_f32 (gs + (j >> 1)) : vld1_dup_f32 (gs + (j >> 1));
+                const float32x2x2_t each = vzip_f32 (two, two);
+                v = vmulq_f32 (v, vcombine_f32 (each.val[0], each.val[1]));
+            }
+            vst1q_f32 (out.v + j, v);
+        }
+        return out;
+    }
+
+    // Drone's and Strings' smooth () in foldLoop, four corners at a time on NEON (dsp::neon::rampResiduals), each lane
+    // to the bit as smooth () works it out; then each corner's residual is added in its order. It stops with one
+    // corner or none left, or at Strings' saw step, and returns where.
+    template <Model M, typename P>
+    __attribute__ ((noinline)) static int rampFour (const P* passed, int from, int to, const FoldCorner* list, float* corr, float in)
+    {
+        int i = from;
+        for (int c; to - i >= 2; i += c)
+        {
+            const int most = std::min (4, to - i);
+            c = most;
+            if constexpr (M == Model::strings)
+                for (c = 0; c < most && passed[i + c].which >= 0;)
+                    ++c;
+            if (c < 2)
+                return i;
+            dsp::neon::Ramps four;
+            for (int l = 0; l < 4; ++l)
+            {
+                const P& e = passed[i + (l < c ? l : c - 1)]; // the last lanes repeat a corner, unused
+                four.y[l] = e.y, four.d1[l] = list[e.which].d1;
+            }
+            const dsp::neon::Spans r = dsp::neon::rampResiduals (four, in);
+            for (int l = 0; l < c; ++l)
+                dsp::neon::addSpan (corr + passed[i + l].j + 1, r.a + 4 * l, r.b + 2 * l);
+        }
+        return i;
+    }
+
     // Organ's smooth () in foldLoop, four corners at a time on NEON (dsp::neon::foldResiduals), each lane to the bit as
     // smooth () works it out; then each corner's residual is added in its order. It stops with one corner or none left
     // and returns where, for foldLoop to finish. Out of line, and with no scalar kernel of its own: the translation unit
-    // is at GCC's inline growth limit, and more call sites of the kernels changed what it inlined for Strings. Drone's
-    // and Strings' corners need one residual each, not Organ's three, and keep smooth ().
+    // is at GCC's inline growth limit, and more call sites of the kernels changed what it inlined for Strings. A lone
+    // corner is cheaper through smooth () than in a vector of its own.
     template <typename P>
     __attribute__ ((noinline)) static int smoothFour (const P* passed, int from, int to, const FoldCorner* list, float* corr, float in, float e2, float e3)
     {
@@ -2307,13 +2496,9 @@ private:
                 const FoldCorner& fc = list[e.which];
                 four.y[l] = e.y, four.d1[l] = fc.d1, four.d2[l] = fc.d2, four.d3[l] = fc.d3;
             }
-            const dsp::neon::Residuals r = dsp::neon::foldResiduals (four, in, e2, e3);
+            const dsp::neon::Spans r = dsp::neon::foldResiduals (four, in, e2, e3);
             for (int l = 0; l < c; ++l)
-            {
-                const P& e = passed[i + l];
-                for (int k = 0; k < 6; ++k)
-                    corr[e.j + 1 + k] += r.r[k][l];
-            }
+                dsp::neon::addSpan (corr + passed[i + l].j + 1, r.a + 4 * l, r.b + 2 * l);
         }
         return i;
     }
@@ -2573,6 +2758,13 @@ private:
         float peak = tickPeak;
         const bool saturate1 = f1.sat > 0.0f, saturate2 = f2.sat > 0.0f;
         const bool envOpensVca = ! droneMode(); // in Drone the hold alone opens it for the oscillators (L3)
+#if ECHELON_NEON32
+        // ARMv7: the spring's loop runs after the segment's samples (springLoop), from what goes into it here; the taps
+        // are read here, as they return to the mixer.
+        float into[tickFrames + 3];
+        const int first = tankWrite;
+        uint32_t from = 0; // the first sample still to go through it (after a clear, the next)
+#endif
         for (uint32_t i = 0; i < n; ++i)
         {
             const float k = (float) (intoTick + i + 1);
@@ -2627,7 +2819,13 @@ private:
             if (loopSeedDue)
                 in += loopSeed, loopSeedDue = false;
             float tl, tr;
+#if ECHELON_NEON32
+            into[i] = in;
+            tl = tank[(first + (int) i - tapLeft) & (tankSize - 1)];
+            tr = tank[(first + (int) i - tapRight) & (tankSize - 1)];
+#else
             springTick (in, tl, tr);
+#endif
             float fade = 1.0f;
             if (wetFading)
             {
@@ -2636,6 +2834,9 @@ private:
                 if (wetFade <= 0.0f)
                 {
                     clearTank();
+#if ECHELON_NEON32
+                    from = i + 1; // what went in so far would be cleared
+#endif
                     wetFade = 1.0f;
                     wetFading = false;
                     fade = 0.0f;
@@ -2653,6 +2854,9 @@ private:
             peak = a > peak ? a : peak;
         }
         tickPeak = peak;
+#if ECHELON_NEON32
+        springLoop (into, n, from);
+#endif
     }
 
     // The return's limiter (L2), past returnOverStart: unity up to the knee, then a soft approach to the ceiling with
@@ -2677,6 +2881,7 @@ private:
         return x < 0.0f ? -y : y;
     }
 
+#if ! ECHELON_NEON32
     // One sample of the spring tank. The loop: the input plus the decayed, damped, DC-blocked and softly saturated
     // feedback, through ten stretched first-order allpasses (the dispersion that makes a spring chirp), into the delay.
     inline void springTick (float in, float& tl, float& tr)
@@ -2710,5 +2915,241 @@ private:
         tr = tank[(tankWrite - tapRight) & (tankSize - 1)];
         tankWrite = (tankWrite + 1) & (tankSize - 1);
     }
+#else
+    // springTick over the segment's n samples after them, from what went into the spring (in) and from sample from
+    // on (the ones before were cleared). Its taps, the loop's read and the modulation's sine for four samples at a time
+    // where the FPSCR rounds as NEON does, lie at least a segment back at every rate prepare () allows (the nearest,
+    // the left tap, is 170 samples at 8 kHz), so they read nothing this segment's loop is still to write.
+    __attribute__ ((noinline)) void springLoop (float* in, uint32_t n, uint32_t from)
+    {
+        float phase[tickFrames + 3], wobble[tickFrames + 3];
+        float ph = tankModPhase;
+        for (uint32_t t = 0; t < n; ++t)
+        {
+            ph += tankModInc;
+            if (ph >= 1.0f)
+                ph -= 1.0f;
+            phase[t] = ph;
+        }
+        tankModPhase = ph;
+        const int first = tankWrite;
+        tankWrite = (first + (int) n) & (tankSize - 1);
+        if (from >= n)
+            return;
+        if (dsp::neon::roundsAsScalar())
+            for (uint32_t t = from; t < n; t += 4)
+                vst1q_f32 (wobble + t, dsp::neon::sinTurns (vld1q_f32 (phase + t)));
+        else
+            for (uint32_t t = from; t < n; ++t)
+                wobble[t] = dsp::sinTurns (phase[t]);
+        float lp = tankLp, x1 = dcX, y1 = dcY;
+        for (uint32_t t = from; t < n; ++t)
+        {
+            const float d = (float) tankLength + tankModDepth * wobble[t];
+            const int whole = (int) d;
+            const float frac = d - (float) whole;
+            const int a = (first + (int) t - whole) & (tankSize - 1), b = (a - 1) & (tankSize - 1);
+            float fb = tank[a] + (tank[b] - tank[a]) * frac;
+            lp += (fb - lp) * tankDamp;
+            const float hp = lp - x1 + 0.995f * y1;
+            x1 = lp, y1 = hp;
+            fb = dsp::softClip (hp + satBias) - satOffset;
+            in[t] = in[t] + tankGain * fb;
+        }
+        tankLp = lp, dcX = x1, dcY = y1;
+        disperse (in + from, (int) (n - from), first + (int) from);
+    }
+
+    // springTick's dispersion over n samples after them, from what went into it (in), its outputs into the tank from
+    // place first on. Each stage looks three samples back, so where the FPSCR rounds as NEON does, three samples go
+    // through all ten stages at once (disperseFour); else one at a time (disperseOne). Either way each sum is
+    // springTick's to the bit, and dispersionPast holds the stages' last three, as the ring would.
+    void disperse (const float* in, int n, int first)
+    {
+        float out[tickFrames + 3];
+        if (dsp::neon::roundsAsScalar())
+            disperseFour (in, n, out);
+        else
+            disperseOne (in, n, out);
+        for (int t = 0; t < n; ++t)
+            tank[(first + t) & (tankSize - 1)] = out[t];
+    }
+    // Three samples a NEON vector (a fourth lane goes along unused; in and out have three floats past n for it): the
+    // eleven stages' last three (inputs, then each stage's outputs) stay in q0 to q6 and q8 to q11, the samples go
+    // through in q12, the coefficient in q7. A stage: past input + c x, less c times its past output, then that past
+    // input becomes x and x the output (vswp); the last stage's output is its own past too. In asm, as the registers
+    // must hold across the loop.
+    void disperseFour (const float* in, int n, float* out)
+    {
+        float* h = &dispersionPast[0][2];
+        int groups = n / 3;
+        const int rem = n - 3 * groups;
+        float* p;
+        const float* src = in;
+        float* dst = out;
+        const float c = dispersionCoef;
+        uint32_t cbits;
+        std::memcpy (&cbits, &c, sizeof (cbits));
+        asm (
+            "vdup.32 q7, %[c]\n\t"
+            "mov %[p], %[h]\n\t"
+            "vld1.32 {d0-d1}, [%[p]], %[stride]\n\t"
+            "vld1.32 {d2-d3}, [%[p]], %[stride]\n\t"
+            "vld1.32 {d4-d5}, [%[p]], %[stride]\n\t"
+            "vld1.32 {d6-d7}, [%[p]], %[stride]\n\t"
+            "vld1.32 {d8-d9}, [%[p]], %[stride]\n\t"
+            "vld1.32 {d10-d11}, [%[p]], %[stride]\n\t"
+            "vld1.32 {d12-d13}, [%[p]], %[stride]\n\t"
+            "vld1.32 {d16-d17}, [%[p]], %[stride]\n\t"
+            "vld1.32 {d18-d19}, [%[p]], %[stride]\n\t"
+            "vld1.32 {d20-d21}, [%[p]], %[stride]\n\t"
+            "vld1.32 {d22-d23}, [%[p]], %[stride]\n\t"
+            "cmp %[groups], #0\n\t"
+            "beq 2f\n\t"
+            "1:\n\t"
+            "vld1.32 {d24-d25}, [%[src]], %[twelve]\n\t"
+            "vmla.f32 q0, q12, q7\n\t"
+            "vmls.f32 q0, q1, q7\n\t"
+            "vswp q0, q12\n\t"
+            "vmla.f32 q1, q12, q7\n\t"
+            "vmls.f32 q1, q2, q7\n\t"
+            "vswp q1, q12\n\t"
+            "vmla.f32 q2, q12, q7\n\t"
+            "vmls.f32 q2, q3, q7\n\t"
+            "vswp q2, q12\n\t"
+            "vmla.f32 q3, q12, q7\n\t"
+            "vmls.f32 q3, q4, q7\n\t"
+            "vswp q3, q12\n\t"
+            "vmla.f32 q4, q12, q7\n\t"
+            "vmls.f32 q4, q5, q7\n\t"
+            "vswp q4, q12\n\t"
+            "vmla.f32 q5, q12, q7\n\t"
+            "vmls.f32 q5, q6, q7\n\t"
+            "vswp q5, q12\n\t"
+            "vmla.f32 q6, q12, q7\n\t"
+            "vmls.f32 q6, q8, q7\n\t"
+            "vswp q6, q12\n\t"
+            "vmla.f32 q8, q12, q7\n\t"
+            "vmls.f32 q8, q9, q7\n\t"
+            "vswp q8, q12\n\t"
+            "vmla.f32 q9, q12, q7\n\t"
+            "vmls.f32 q9, q10, q7\n\t"
+            "vswp q9, q12\n\t"
+            "vmla.f32 q10, q12, q7\n\t"
+            "vmls.f32 q10, q11, q7\n\t"
+            "vswp q10, q12\n\t"
+            "vorr q11, q12, q12\n\t"
+            "vst1.32 {d24-d25}, [%[dst]], %[twelve]\n\t"
+            "subs %[groups], %[groups], #1\n\t"
+            "bne 1b\n\t"
+            "2:\n\t"
+            "cmp %[rem], #0\n\t"
+            "bne 3f\n\t"
+            "mov %[p], %[h]\n\t"
+            "vst1.32 {d0-d1}, [%[p]], %[stride]\n\t"
+            "vst1.32 {d2-d3}, [%[p]], %[stride]\n\t"
+            "vst1.32 {d4-d5}, [%[p]], %[stride]\n\t"
+            "vst1.32 {d6-d7}, [%[p]], %[stride]\n\t"
+            "vst1.32 {d8-d9}, [%[p]], %[stride]\n\t"
+            "vst1.32 {d10-d11}, [%[p]], %[stride]\n\t"
+            "vst1.32 {d12-d13}, [%[p]], %[stride]\n\t"
+            "vst1.32 {d16-d17}, [%[p]], %[stride]\n\t"
+            "vst1.32 {d18-d19}, [%[p]], %[stride]\n\t"
+            "vst1.32 {d20-d21}, [%[p]], %[stride]\n\t"
+            "vst1.32 {d22-d23}, [%[p]], %[stride]\n\t"
+            "b 4f\n\t"
+            "3:\n\t"
+            "sub %[p], %[h], %[rem], lsl #2\n\t"
+            "vst1.32 {d0-d1}, [%[p]], %[stride]\n\t"
+            "vst1.32 {d2-d3}, [%[p]], %[stride]\n\t"
+            "vst1.32 {d4-d5}, [%[p]], %[stride]\n\t"
+            "vst1.32 {d6-d7}, [%[p]], %[stride]\n\t"
+            "vst1.32 {d8-d9}, [%[p]], %[stride]\n\t"
+            "vst1.32 {d10-d11}, [%[p]], %[stride]\n\t"
+            "vst1.32 {d12-d13}, [%[p]], %[stride]\n\t"
+            "vst1.32 {d16-d17}, [%[p]], %[stride]\n\t"
+            "vst1.32 {d18-d19}, [%[p]], %[stride]\n\t"
+            "vst1.32 {d20-d21}, [%[p]], %[stride]\n\t"
+            "vst1.32 {d22-d23}, [%[p]], %[stride]\n\t"
+            "vld1.32 {d24-d25}, [%[src]], %[twelve]\n\t"
+            "vmla.f32 q0, q12, q7\n\t"
+            "vmls.f32 q0, q1, q7\n\t"
+            "vswp q0, q12\n\t"
+            "vmla.f32 q1, q12, q7\n\t"
+            "vmls.f32 q1, q2, q7\n\t"
+            "vswp q1, q12\n\t"
+            "vmla.f32 q2, q12, q7\n\t"
+            "vmls.f32 q2, q3, q7\n\t"
+            "vswp q2, q12\n\t"
+            "vmla.f32 q3, q12, q7\n\t"
+            "vmls.f32 q3, q4, q7\n\t"
+            "vswp q3, q12\n\t"
+            "vmla.f32 q4, q12, q7\n\t"
+            "vmls.f32 q4, q5, q7\n\t"
+            "vswp q4, q12\n\t"
+            "vmla.f32 q5, q12, q7\n\t"
+            "vmls.f32 q5, q6, q7\n\t"
+            "vswp q5, q12\n\t"
+            "vmla.f32 q6, q12, q7\n\t"
+            "vmls.f32 q6, q8, q7\n\t"
+            "vswp q6, q12\n\t"
+            "vmla.f32 q8, q12, q7\n\t"
+            "vmls.f32 q8, q9, q7\n\t"
+            "vswp q8, q12\n\t"
+            "vmla.f32 q9, q12, q7\n\t"
+            "vmls.f32 q9, q10, q7\n\t"
+            "vswp q9, q12\n\t"
+            "vmla.f32 q10, q12, q7\n\t"
+            "vmls.f32 q10, q11, q7\n\t"
+            "vswp q10, q12\n\t"
+            "vorr q11, q12, q12\n\t"
+            "vst1.32 {d24-d25}, [%[dst]], %[twelve]\n\t"
+            "rsb %[p], %[rem], #3\n\t"
+            "add %[p], %[h], %[p], lsl #2\n\t"
+            "vst1.32 {d0-d1}, [%[p]], %[stride]\n\t"
+            "vst1.32 {d2-d3}, [%[p]], %[stride]\n\t"
+            "vst1.32 {d4-d5}, [%[p]], %[stride]\n\t"
+            "vst1.32 {d6-d7}, [%[p]], %[stride]\n\t"
+            "vst1.32 {d8-d9}, [%[p]], %[stride]\n\t"
+            "vst1.32 {d10-d11}, [%[p]], %[stride]\n\t"
+            "vst1.32 {d12-d13}, [%[p]], %[stride]\n\t"
+            "vst1.32 {d16-d17}, [%[p]], %[stride]\n\t"
+            "vst1.32 {d18-d19}, [%[p]], %[stride]\n\t"
+            "vst1.32 {d20-d21}, [%[p]], %[stride]\n\t"
+            "vst1.32 {d22-d23}, [%[p]], %[stride]\n\t"
+            "4:\n\t"
+            : [p] "=&r"(p), [src] "+r"(src), [dst] "+r"(dst), [groups] "+r"(groups), "+m"(dispersionPast),
+              "+m"(*(float (*)[tickFrames + 3]) out)
+            : [h] "r"(h), [rem] "r"(rem), [c] "r"(cbits), [stride] "r"(32), [twelve] "r"(12),
+              "m"(*(const float (*)[tickFrames + 3]) in)
+            : "cc", "d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7", "d8", "d9", "d10", "d11", "d12", "d13", "d14", "d15",
+              "d16", "d17", "d18", "d19", "d20", "d21", "d22", "d23", "d24", "d25");
+    }
+    // One sample at a time, a stage at a time, for any other FPSCR: x[3 + t] a stage's input, x[0] to x[2] its last three; y its output.
+    void disperseOne (const float* in, int n, float* out)
+    {
+        float a[3 + tickFrames], b[3 + tickFrames];
+        float *x = a, *y = b;
+        for (int i = 0; i < 3; ++i)
+            x[i] = dispersionPast[0][2 + i];
+        for (int t = 0; t < n; ++t)
+            x[3 + t] = in[t];
+        for (int k = 0; k < dispersionStages; ++k)
+        {
+            for (int i = 0; i < 3; ++i)
+                y[i] = dispersionPast[k + 1][2 + i];
+            for (int t = 0; t < n; ++t)
+                y[3 + t] = dispersionCoef * x[3 + t] + x[t] - dispersionCoef * y[t];
+            for (int i = 0; i < 3; ++i)
+                dispersionPast[k][2 + i] = x[n + i];
+            float* const z = x;
+            x = y, y = z;
+        }
+        for (int i = 0; i < 3; ++i)
+            dispersionPast[dispersionStages][2 + i] = x[n + i];
+        for (int t = 0; t < n; ++t)
+            out[t] = x[3 + t];
+    }
+#endif
 };
 } // namespace echelon

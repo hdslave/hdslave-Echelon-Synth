@@ -255,10 +255,18 @@ std::vector<Scenario> scenarios()
             list.push_back (s);
         }
     }
+    // All Sound Off between frames of a tick, so the spring's fade ends and its tank is cleared inside a segment, then
+    // notes again through the spring: the SP-16's batched spring loop must pick up as the per-sample one does (0.4.6).
+    {
+        Scenario s;
+        s.name = "sound-off-replay";
+        s.events = { on (0, 60), midi (48007, 0xb0, 120, 0), on (72000, 64), midi (144011, 0xb0, 120, 0), on (168000, 67) };
+        list.push_back (s);
+    }
     // Other block sizes (each the same sound as its 128-frame twin) and other rates. (A host tells its transport once a
     // block, so a scenario whose song stops, jumps or wavers sounds where each block size hears it: none is twinned.)
     for (const char* base : { "random-0", "drone-latch", "preset-reed-chord", "self-oscillation", "return-runaway", "seq-song", "seq-free",
-                              "random03-0", "preset-metal-steps" })
+                              "random03-0", "preset-metal-steps", "sound-off-replay" })
         for (uint32_t block : { 1u, 37u, 64u, 4096u })
         {
             Scenario s = *std::find_if (list.begin(), list.end(), [base] (const Scenario& x) { return x.name == base; });
