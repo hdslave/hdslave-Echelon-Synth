@@ -2284,7 +2284,7 @@ private:
             // with j and which as one word. Two steps a turn of the loop: there are 2 n, and n is never 0
             // (renderSegment's caller). Each step of the pair has its own copy of what follows a step that passes
             // something, so it goes back to the step after it; there stop = min (list[ci].at, 1) is list[ci].at, as
-            // only list[m] lies past 1 (stop = 1 when ci is m).
+            // every corner before list[m] lies at 1 at most (some round to 1 exactly); stop = 1 when ci is m.
             float* a = at;
             Passed* to = passed + count;
             const FoldCorner* c = list + ci;

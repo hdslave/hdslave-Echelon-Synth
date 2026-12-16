@@ -263,22 +263,24 @@ std::vector<Scenario> scenarios()
         s.events = { on (0, 60), midi (48007, 0xb0, 120, 0), on (72000, 64), midi (144011, 0xb0, 120, 0), on (168000, 67) };
         list.push_back (s);
     }
-    // A slot's phase landing exactly on its folder's corners: Drone at Character 0.5 (fold gain 4, corners every 1/16
-    // around half a turn, and at 0 and 0.5), one Chord note of 3,520 Hz at 14,080 Hz, so the slot starts at phase 0 and
-    // steps exactly 1/8 a step. A step from 0.375 passes 0.4375 and lands on 0.5, and one from 0.875 lands on the turn
-    // and the corner at 0: a corner at the phase is passed there (as at <= p), not on the next step (0.4.7).
+    // A slot's phase landing exactly on its folder's corners: Drone at Character 0.5 (fold gain 4: corners at 0, at the
+    // odd sixteenths and at 0.5), one Chord note at 14,080 Hz, so the slot starts at phase 0 and its steps are exact. At
+    // 3,520 Hz a step is 1/8: one from 0.375 passes 0.4375 and lands on 0.5, one from 0.875 lands on the turn and the
+    // corner at 0. At 1,760 Hz (fold-corner-step) a step is 1/16 and lands on every corner, the first one ahead. A
+    // corner at the phase is passed at that step (as at <= p), not the next (0.4.7).
+    for (const auto& [name, key] : { std::pair { "fold-corner-tie", 105 }, std::pair { "fold-corner-step", 93 } })
     {
         Scenario s;
-        s.name = "fold-corner-tie";
+        s.name = name;
         s.values = { { "Play Mode", 1 }, { "Model", 2 }, { "Character", 0.5 } };
         s.rate = 14080.0, s.seconds = 2.0;
-        s.events = { on (0, 105), off (21120, 105) };
+        s.events = { on (0, key), off (21120, key) };
         list.push_back (s);
     }
     // Other block sizes (each the same sound as its 128-frame twin) and other rates. (A host tells its transport once a
     // block, so a scenario whose song stops, jumps or wavers sounds where each block size hears it: none is twinned.)
     for (const char* base : { "random-0", "drone-latch", "preset-reed-chord", "self-oscillation", "return-runaway", "seq-song", "seq-free",
-                              "random03-0", "preset-metal-steps", "sound-off-replay" })
+                              "random03-0", "preset-metal-steps", "sound-off-replay", "fold-corner-tie", "fold-corner-step" })
         for (uint32_t block : { 1u, 37u, 64u, 4096u })
         {
             Scenario s = *std::find_if (list.begin(), list.end(), [base] (const Scenario& x) { return x.name == base; });

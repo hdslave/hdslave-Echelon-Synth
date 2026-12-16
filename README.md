@@ -658,7 +658,7 @@ worked out in one kernel that adds each corner's residuals straight into their s
 and its two or three with none, and their waves go into the twice-rate sum as they are made. Average and largest
 callback against 0.4.6: hot Drone in Mono 20.3 and 20.8 % less (133,720 to 105,842 guest instructions at its largest,
 9.3 to 7.3 %), with feedback 19.7 and 20.9 %; Drone in Chord 11.6 and 10.2 %, with feedback 11.2 and 10.0 %; Strings
-9.8–10.2 % on average and 8.8–12.7 % at their largest; Organ 2.2–3.7 % and 1.8–5.0 %; the sequence 3.6 and 3.9 %,
+9.7–10.2 % on average and 8.8–12.7 % at their largest; Organ 2.2–3.7 % and 1.8–5.0 %; the sequence 3.6 and 3.9 %,
 typical 2.2 and 1.9 %. Reed, Metal, Chiptune, Grain, Noise and stopped cost the same to the instruction. Compared
 callback by callback (1,378 a mode, all 35 modes), none costs more than in 0.4.6. Hot Organ in Mono is again the
 dearest of the models on average (94,606) and at its largest (144,462). The SP-16 pages cost the same to the
@@ -742,8 +742,8 @@ devices, only while playing or for 4 seconds after an input: the pages above dra
   page's ways in without Shift+Push (0.4.1): PING past ENV rings the spring and moves no chip; the MENU stop (where
   the wheel stops and turns back, K1–K3 on step 8), Copy and Paste armed for one Push and silent, the next Push an
   audition again, Undo Paste, an empty Undo that does nothing, CANCEL and another page letting go of an armed Push.
-- `tests/fingerprint.cpp`: 113 scenarios hashed to the bit against `tests/fingerprint.txt`; each block-size twin must
-  match its 128-frame scenario. 0.4.6 added five and 0.4.7 one, each with the previous version's hashes (below). 0.3.0 added 43 (the five presets, the sequencer on the host's clock with Stop and a
+- `tests/fingerprint.cpp`: 122 scenarios hashed to the bit against `tests/fingerprint.txt`; each block-size twin must
+  match its 128-frame scenario. 0.4.6 added five and 0.4.7 ten, each with the previous version's hashes (below). 0.3.0 added 43 (the five presets, the sequencer on the host's clock with Stop and a
   jump, the song straight through, Free, a late wrap at 44.1 kHz, jitter, eight random patches over all 72
   parameters, block twins and 44.1/96 kHz twins) and changed 25, all of them by the new models: the eight
   `model-<new model>` scenarios, which played Organ's sound before, and 17 random ones whose drawn Model is one of the
@@ -771,7 +771,7 @@ devices, only while playing or for 4 seconds after an input: the pages above dra
 builds the ARMv7-A object (`build/Echelon-sp16.clap`, glibc 2.13 symbols) and runs the host tests on it under
 qemu-arm. From 0.4.5 it also builds the same plug-in without its NEON path (`-DECHELON_NO_NEON`, never shipped), from
 0.4.6 one with its NEON paths compiled but none taken (`-DECHELON_NEON_FALLBACK`, as where the FPSCR does not round as
-NEON does), and runs the 113 fingerprint scenarios on all of them under qemu-arm as a Cortex-A9: every hash must match.
+NEON does), and runs the 122 fingerprint scenarios on all of them under qemu-arm as a Cortex-A9: every hash must match.
 A NEON coefficient off (7/181 for 7/180), the NEON residuals added as 0, or each corner given its neighbour lane's
 residuals each moves 14 of them; the unchanged copy moves none. Each of thirteen builds broken in 0.4.6's paths moves
 at least five: a residual constant off, one of its sums added for subtracted, its stores swapped, Strings' and Drone's
@@ -779,14 +779,18 @@ middle residual taken from the wrong side, a sine coefficient changed in its las
 written back, its taps a sample late, each of the three scratch buffers cleared short, Noise's or Reed's held state not
 written back, and the spring's wobble left behind after a clear inside a segment. That last one only `sound-off-replay` and its four
 block-size twins catch (All Sound Off between a tick's frames, then notes through the spring again), added in 0.4.6
-for it with 0.4.5's hashes. Of 20 builds broken in 0.4.7's asm, 19 move at least one hash or stop the run: a corner
-constant off, k1 from the wrong lane, the corners' lanes turned wrongly, a sum in the four-corner loop subtracted, a
-corner's place or step read from its neighbour, the loop ending early, three corners taken as two, four sent the
-long way, a step's corner test, its j or its return to the wrong step of the pair, the turn's stop not reset, Strings'
-saw step marked as a corner, and the wave's shape, fold, gains or sum. A corner exactly at the phase passed a step late moves only `fold-corner-tie`, added in 0.4.7 for it with 0.4.6's
-hashes: Drone at Character 0.5 at 14,080 Hz, a note whose phase steps exactly an eighth, onto corners at sixteenths.
-The 20th, a two-step tail that loads the next Chord gain into the lane it never stores, is the same sound by
-construction. Each of five deliberately broken builds (the Drone gate, CC 123 clearing the plates, no rest snap, ramps
+for it with 0.4.5's hashes. Of 21 builds broken in 0.4.7's new code (each built from the
+commit's tree), 20 move at least one hash or stop the run: a corner constant off, k1 from the wrong lane, the
+corners' lanes turned wrongly, a sum in the four-corner loop subtracted, a corner's slope or step read from its
+neighbour's record, the loop ending early, three corners taken as two, four taken as two, a step's j or its return to
+the wrong step of the pair, the stop past the last corner never set to 1 or set at the wrong corners, Strings' saw
+step marked as a corner, the wave's shape, fold, gains or sum, and a corner exactly at the phase passed a step late,
+at a step's first test (23 scenarios: 18 of the earlier ones, and `fold-corner-step` with its twins) or after another corner in the same step. That
+one moves only `fold-corner-tie` and its four block-size twins, added in 0.4.7 for it, with `fold-corner-step` and its
+twins, all with 0.4.6's hashes: Drone at
+Character 0.5 (corners at 0, at the odd sixteenths and at 0.5) at 14,080 Hz, one note whose phase steps exactly an
+eighth (passing a corner and landing on the next) or a sixteenth (landing on every corner). The 21st, a two-step tail
+that loads the next Chord gain into the lane it never stores, is the same sound by construction. Each of five deliberately broken builds (the Drone gate, CC 123 clearing the plates, no rest snap, ramps
 restarted per segment, a tripled Return) fails at least one test or fingerprint scenario, and so does each of
 thirteen that undo one part of the lineage changes (the interval; the filter's saturation, its negative damping, its
 seed, 0.2.0's first saturation level; Phase 1's Return top, no return limiter, a limiter not scaled by the filters, a

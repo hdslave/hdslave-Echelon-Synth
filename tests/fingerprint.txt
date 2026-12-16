@@ -65,6 +65,7 @@ random03-6 a68568eff4137ac7
 random03-7 dbf914fc8ad349ee
 sound-off-replay 29b0a2995c310f6b
 fold-corner-tie b85d3ea488706b16
+fold-corner-step e9e55206c5c509e5
 random-0-block-1 50d0bacdf172e626
 random-0-block-37 50d0bacdf172e626
 random-0-block-64 50d0bacdf172e626
@@ -105,6 +106,14 @@ sound-off-replay-block-1 29b0a2995c310f6b
 sound-off-replay-block-37 29b0a2995c310f6b
 sound-off-replay-block-64 29b0a2995c310f6b
 sound-off-replay-block-4096 29b0a2995c310f6b
+fold-corner-tie-block-1 b85d3ea488706b16
+fold-corner-tie-block-37 b85d3ea488706b16
+fold-corner-tie-block-64 b85d3ea488706b16
+fold-corner-tie-block-4096 b85d3ea488706b16
+fold-corner-step-block-1 e9e55206c5c509e5
+fold-corner-step-block-37 e9e55206c5c509e5
+fold-corner-step-block-64 e9e55206c5c509e5
+fold-corner-step-block-4096 e9e55206c5c509e5
 preset-folded-stack-44100 86e11a17c33f8c6e
 seq-host-44100 148771a83a81a8ff
 preset-chip-sequence-44100 51515951fdbb291c
