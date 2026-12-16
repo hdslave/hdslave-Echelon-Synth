@@ -339,7 +339,17 @@ self-oscillating filter's tone, kicks), and 0.3.0's six: Folded Strings, Drone F
 presets on a song's clock (Chip Sequence, Metal Steps), and a sequence moving a Drone latch. 01–07 are 0.2.0's takes,
 the same to within 0.1 dB of level and 16-bit rounding. 0.1.0's four are kept in `0.1.0/` beside them. Its README
 lists what each plays. They are rendered by `make render` (`tests/render.cpp`) and have not been listened to by the
-agent that made them.
+agent that made them. They are still 0.4.1's: rendered again on 2026-12-15, each is the same to within 16-bit rounding.
+
+The matching hides the levels, so `make render-ear` writes four level checks (`Level checks/` beside the previews),
+each at one gain for the whole file:
+
+- the thirteen takes as played, back to back;
+- each model in Mono and then in Chord, at Init;
+- each model with Character moving from 0 to 1;
+- a runaway Return with three springs.
+
+`Listening guide.md` beside them has their cue sheets, what each preview is for, and the questions left to the ear.
 
 ## Cost
 

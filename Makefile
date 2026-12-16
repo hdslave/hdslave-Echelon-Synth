@@ -6,6 +6,7 @@
 #                   tests/fingerprint.txt)
 #   make bench      build/bench: renders the bench's patches; tools/bench.sh counts its instructions
 #   make render     build/render: writes the preview renders to build/previews/
+#   make render-ear the checks for the ear (levels the previews' matching hides) to build/ear/
 #   make strands    build/strands: the D5 strand renderer; tools/bench.sh counts it too
 #   make build/pagebench  the MPC page's paint, a frame at a time; tools/bench.sh counts it too
 #   make sanitize   the engine and host tests and the fingerprint's scenarios under AddressSanitizer and UBSan
@@ -26,7 +27,7 @@ SOURCES := src/echelon.cpp
 HEADERS := src/dsp.h src/engine.h src/params.h src/presets.h src/steps.h src/screen.h src/melodee_screen.h src/ui/page.h src/ui/font.h src/ui/strands.h \
            src/screen_sp16.h third_party/sp16plugins/sixteen/screen.h third_party/sp16plugins/sixteen/screen-v1.h
 
-.PHONY: all test bench render strands clean fingerprint-update sanitize sp16 sp16-test sp16-bench
+.PHONY: all test bench render render-ear strands clean fingerprint-update sanitize sp16 sp16-test sp16-bench
 all: $(OUT)/Echelon.clap
 
 $(OUT)/Echelon.clap: $(SOURCES) $(HEADERS) src/exports.map Makefile
@@ -75,6 +76,10 @@ $(OUT)/render: tests/render.cpp tests/wav.h $(SOURCES) $(HEADERS) Makefile
 render: $(OUT)/render
 	@mkdir -p $(OUT)/previews
 	$(OUT)/render $(OUT)/previews
+
+render-ear: $(OUT)/render
+	@mkdir -p $(OUT)/ear
+	$(OUT)/render --ear $(OUT)/ear
 
 $(OUT)/strands: tests/strands.cpp Makefile
 	@mkdir -p $(OUT)

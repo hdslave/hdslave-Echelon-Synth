@@ -7,13 +7,16 @@
 // host's notes and automation arrive), with the song playing at 120 BPM for the ones that set `song`. They are
 // level-matched by measurement: each is scaled to the same gated loudness (an RMS over 400 ms windows that leaves out
 // silence, as in EBU R 128 without its K filter), as loud as they all allow with every peak at or under -1 dBFS.
-// Nothing here judges how they sound.
+// Nothing here judges how they sound. With --ear it writes instead the checks for the ear (writeEarChecks below): the
+// levels the matching hides, each file at one gain.
 //   render OUTDIR
+//   render --ear OUTDIR
 #include "engine.h"
 #include "presets.h"
 #include "wav.h"
 
 #include <algorithm>
+#include <cstdarg>
 #include <functional>
 #include <string>
 
@@ -113,9 +116,9 @@ float peakOf (const Take& t)
 }
 } // namespace
 
-int main (int argc, char** argv)
+// The thirteen previews, before any level matching.
+static std::vector<Take> previews()
 {
-    const std::string dir = argc > 1 ? argv[1] : "build/previews";
     std::vector<Take> takes (13);
 
     // 1. A folded stack: the Organ stack in Mono, a slow line in C minor; Character swept up and back down, then
@@ -315,7 +318,145 @@ int main (int argc, char** argv)
         t.events.push_back ({ at (16.0), [] (Engine& e) { e.set (ParamId::seqRun, 0.0f); } });
         t.events.push_back ({ at (18.0), [] (Engine& e) { e.droneRelease(); } });
     }
+    return takes;
+}
 
+// The checks for the ear (`render --ear OUTDIR`): the levels the matched previews hide, for the choices the README
+// leaves to the ear ("Levels", "Deliberate choices"). Each file plays its parts one after another, each from a fresh
+// engine, and the whole file takes one gain (its loudest peak at -1 dBFS), so the levels between its parts are the
+// plug-in's own. The levels reported are the plug-in's output, before that gain: the RMS of the left channel over the
+// windows given (as tests/unit.cpp measures them), or a take's gated loudness.
+struct Part
+{
+    Take take;
+    std::string label;
+    std::function<std::string (const Take&)> report;
+};
+
+static double rmsDb (const Take& t, double from, double to)
+{
+    const size_t a = (size_t) at (from), b = std::min (t.left.size(), (size_t) at (to));
+    double s = 0.0;
+    for (size_t i = a; i < b; ++i)
+        s += (double) t.left[i] * t.left[i];
+    return 10.0 * std::log10 (s / (double) std::max<size_t> (1, b - a) + 1e-24);
+}
+
+static std::string formatted (const char* pattern, ...) __attribute__ ((format (printf, 1, 2)));
+static std::string formatted (const char* pattern, ...)
+{
+    char text[512];
+    va_list args;
+    va_start (args, pattern);
+    std::vsnprintf (text, sizeof text, pattern, args);
+    va_end (args);
+    return text;
+}
+
+static bool writeReel (const std::string& dir, const std::string& file, std::vector<Part>& parts)
+{
+    const double gap = 0.75;
+    std::vector<float> left, right;
+    std::string cues;
+    for (auto& p : parts)
+    {
+        play (p.take);
+        const double start = (double) left.size() / rate;
+        cues += formatted ("  %d:%04.1f  %s%s\n", (int) (start / 60.0), std::fmod (start, 60.0), p.label.c_str(),
+                        p.report ? ("; " + p.report (p.take)).c_str() : "");
+        left.insert (left.end(), p.take.left.begin(), p.take.left.end());
+        right.insert (right.end(), p.take.right.begin(), p.take.right.end());
+        left.resize (left.size() + (size_t) at (gap), 0.0f), right.resize (right.size() + (size_t) at (gap), 0.0f);
+    }
+    float peak = 0.0f;
+    for (size_t i = 0; i < left.size(); ++i)
+        peak = std::max (peak, std::max (std::fabs (left[i]), std::fabs (right[i])));
+    const float gain = (float) std::pow (10.0, -1.0 / 20.0) / peak;
+    for (size_t i = 0; i < left.size(); ++i)
+        left[i] *= gain, right[i] *= gain;
+    std::printf ("%s (%.1f s): peak %.1f dBFS as played, gain %+.1f dB\n%s", file.c_str(), (double) left.size() / rate,
+                 20.0 * std::log10 (peak), 20.0 * std::log10 (gain), cues.c_str());
+    return writeWav ((dir + "/" + file + ".wav").c_str(), left, right, (int) rate);
+}
+
+static int writeEarChecks (const std::string& dir)
+{
+    auto init = [] (double seconds, std::vector<std::pair<uint32_t, float>> values) {
+        Take t;
+        t.preset = "init", t.seconds = seconds, t.values = std::move (values);
+        return t;
+    };
+    std::vector<Part> parts;
+    bool ok = true;
+
+    // 1. The previews as the plug-in plays them, back to back at one gain: how far apart the presets sit (12 LU), Chip
+    //    Sequence at its raised Output (0.85), Metal Rhythm's hits over its loudness.
+    for (auto& t : previews())
+    {
+        const std::string name = t.file;
+        parts.push_back ({ std::move (t), name, [] (const Take& t) { return formatted ("%.1f dB gated", gatedLoudnessDb (t)); } });
+    }
+    ok &= writeReel (dir, "1 Presets as played", parts);
+
+    // 2. Each model at Init in Mono (a held C3) and then in Chord (eight notes C3 to C5), spring off: Strings' quiet
+    //    Mono, and how much louder Chord plays than Mono.
+    parts.clear();
+    const int chord[8] = { 48, 52, 55, 59, 62, 65, 69, 72 };
+    for (int m = 0; m < 8; ++m)
+        for (int c = 0; c < 2; ++c)
+        {
+            Take t = init (3.5, { { ParamId::model, (float) m }, { ParamId::springMix, 0.0f }, { ParamId::playMode, (float) c } });
+            for (int k = 0; k < (c ? 8 : 1); ++k)
+                note (t, 0.0, 2.5, chord[k], 0.8f);
+            parts.push_back ({ std::move (t), formatted ("%s, %s", modelChoices[m], c ? "Chord (C3 E3 G3 B3 D4 F4 A4 C5)" : "Mono (C3)"),
+                               [] (const Take& t) { return formatted ("%.1f dBFS (0.5-1.5 s)", rmsDb (t, 0.5, 1.5)); } });
+        }
+    ok &= writeReel (dir, "2 Mono and Chord, each model", parts);
+
+    // 3. Each model in Mono at Spread 0, spring off, a held C3: Character from 0 to 1 over 1-7 s. How level follows
+    //    Character, model by model (the README's "Levels": no single trim levels them).
+    parts.clear();
+    for (int m = 0; m < 8; ++m)
+    {
+        Take t = init (9.0, { { ParamId::model, (float) m }, { ParamId::spread, 0.0f }, { ParamId::character, 0.0f }, { ParamId::springMix, 0.0f } });
+        note (t, 0.0, 8.0, 48, 0.8f);
+        sweep (t, ParamId::character, 0.0f, 1.0f, 1.0, 7.0);
+        parts.push_back ({ std::move (t), formatted ("%s, Character 0 to 1 over 1-7 s", modelChoices[m]), [] (const Take& t) {
+                              return formatted ("%.1f dBFS at 0, %.1f at 0.5, %.1f at 1", rmsDb (t, 0.5, 1.0), rmsDb (t, 3.75, 4.25), rmsDb (t, 7.25, 8.0));
+                          } });
+    }
+    ok &= writeReel (dir, "3 Character and level", parts);
+
+    // 4. A runaway Return with three springs: Init's held C3 latched in Drone, Return 0 for 4 s, raised to 100 % over
+    //    4-6 s and held there to 14 s, then the latch released. A wetter, longer spring runs away louder (the README's
+    //    "Deliberate choices").
+    parts.clear();
+    const float springs[3][2] = { { 0.2f, 0.4f }, { 0.5f, 0.5f }, { 0.5f, 1.0f } };
+    for (const auto& s : springs)
+    {
+        Take t = init (18.0, { { ParamId::envMode, 2.0f }, { ParamId::springMix, s[0] }, { ParamId::springDecay, s[1] } });
+        note (t, 0.0, 0.3, 48, 1.0f);
+        sweep (t, ParamId::springReturn, 0.0f, 1.0f, 4.0, 6.0);
+        t.events.push_back ({ at (14.0), [] (Engine& e) { e.droneRelease(); } });
+        parts.push_back ({ std::move (t),
+                           formatted ("Spring Mix %.0f %%, Decay %.1f s%s: Return 0 to 100 %% over 4-6 s, the latch released at 14 s", 100.0 * s[0],
+                                   (double) timeOf (springDecayRange, s[1]), &s == &springs[0] ? " (Init's spring)" : ""),
+                           [] (const Take& t) {
+                               const double alone = rmsDb (t, 2.0, 4.0), loop = rmsDb (t, 12.0, 14.0);
+                               return formatted ("%.1f dBFS at Return 0 (2-4 s), %.1f at 100 %% (12-14 s): %+.1f dB", alone, loop, loop - alone);
+                           } });
+    }
+    ok &= writeReel (dir, "4 Spring runaway", parts);
+    return ok ? 0 : 1;
+}
+
+int main (int argc, char** argv)
+{
+    const bool ear = argc > 1 && std::string (argv[1]) == "--ear";
+    const std::string dir = argc > 1 + ear ? argv[1 + ear] : ear ? "build/ear" : "build/previews";
+    if (ear)
+        return writeEarChecks (dir);
+    std::vector<Take> takes = previews();
     for (auto& t : takes)
         play (t);
     // The loudest level all of them reach with their peaks at -1 dBFS or under; -16 dB gated at most.
