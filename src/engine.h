@@ -33,7 +33,7 @@ constexpr float slotAttackSeconds = 0.002f, stealSeconds = 0.003f;
 // Switches that would step the sound while it plays (0.4.2, measured by tests/quality.cpp). A Model or Play Mode change
 // fades the oscillators out over switchSeconds, takes effect at the next control tick and fades them back in; F1's
 // Mode crosses from one output to the other over filterBlendSeconds. Both fades are S-shaped (smoothstep).
-constexpr float switchSeconds = 0.002f, filterBlendSeconds = 0.003f, topRampSeconds = 0.001f;
+constexpr float switchSeconds = 0.002f, filterBlendSeconds = 0.003f, topRampSeconds = 0.001f, pitchKnobSeconds = 0.003f;
 // A slot fades out between topFadeLowHz and topFadeHighHz (both brought under 0.42 of the rate at low rates) instead of
 // playing on at 0.45 of the rate, where it only folds back into the band. A triangle's corners are band-limited
 // (two-point polyBLAMP) on slots over cornerLowHz, fully from cornerHighHz; under it the triangles are as they were.
@@ -208,6 +208,7 @@ public:
             smooth[i] = { t, t, 0.0f };
         }
         f1CutoffNow = knob[ParamId::f1Cutoff], f2CutoffNow = knob[ParamId::f2Cutoff];
+        tuneNow = knob[ParamId::tune], spreadNow = knob[ParamId::spread];
         f1Blending = false, f1Blend = f1HighPass ? 1.0f : 0.0f;
         finishSwitch();
         snapDue = true;
@@ -255,6 +256,7 @@ public:
         f2.clear();
         f1Blending = false, f1Blend = f1HighPass ? 1.0f : 0.0f;
         f1CutoffNow = knob[ParamId::f1Cutoff], f2CutoffNow = knob[ParamId::f2Cutoff];
+        tuneNow = knob[ParamId::tune], spreadNow = knob[ParamId::spread];
         restartDue = 0;
         finishSwitch();
         unheardBefore = snapDue = true;
@@ -522,9 +524,10 @@ public:
     bool oscillatorsSwitching() const { return switching != Switch::none; } // a Model or Play Mode change fading through
     bool filterCrossing() const { return f1Blending; }                      // F1's Mode crossing over
     bool oscillatorsInChord() const { return chordBuilt; }                  // the oscillators play Chord's slots
-    bool controlsGliding() const                                            // a cutoff knob or Mixer Drive on its way
+    bool controlsGliding() const                                            // a cutoff, Tune, Spread or Mixer Drive on its way
     {
-        return f1CutoffNow != knob[ParamId::f1Cutoff] || f2CutoffNow != knob[ParamId::f2Cutoff] || smooth[smoothDrive].start != driveGain
+        return f1CutoffNow != knob[ParamId::f1Cutoff] || f2CutoffNow != knob[ParamId::f2Cutoff] || tuneNow != knob[ParamId::tune]
+               || spreadNow != knob[ParamId::spread] || smooth[smoothDrive].start != driveGain
                || smooth[smoothDrivePost].start != drivePost;
     }
     float slotTopGain (int s) const { return topNow[s]; }                   // the top fade's gain on a slot, now
@@ -709,6 +712,7 @@ private:
     bool f1HighPass = false, f1Blending = false;
     float f1Blend = 0.0f, f1BlendStep = 0.0f; // F1's output from low pass (0) to high pass (1) while its Mode crosses over
     float f1CutoffNow = 1.0f, f2CutoffNow = 1.0f; // the cutoff knobs, gliding
+    float tuneNow = 0.0f, spreadNow = 0.0f, pitchKnobCoef = 1.0f; // Tune and Spread, gliding
     float driveGain = 1.0f, drivePost = mixHeadroom;
     float returnSample = 0.0f, returnGainTarget = 0.0f;
     bool returnRuns = false, loopSeedDue = false, loopSeeded = false, returnLimits = false;
@@ -796,6 +800,7 @@ private:
         chordNormCoef = perTick (0.01);
         combCoef = perTick (0.03);
         smoothCoef = perTick (0.01);
+        pitchKnobCoef = perTick (pitchKnobSeconds);
         // Mixer drive: 0 to 24 dB into the clip, with half of it taken back after.
         driveGain = (float) std::exp ((double) knob[ParamId::mixerDrive] * std::log (16.0));
         drivePost = mixHeadroom / (float) std::sqrt ((double) driveGain);
@@ -940,11 +945,14 @@ private:
         applySwitch();
         switching = Switch::none, switchGain = 1.0f;
     }
-    // The cutoff knobs glide as the levels do (a stepped knob rings a resonant filter at each step); from rest they jump.
+    // The cutoff knobs glide as the levels do (a stepped knob rings a resonant filter at each step), and so do Tune and
+    // Spread (a pitch that jumps changes every oscillator's slope at once, a click); from rest they jump.
     __attribute__ ((noinline)) void glideCutoffs (bool fromRest)
     {
         f1CutoffNow = fromRest ? knob[ParamId::f1Cutoff] : glideTo (f1CutoffNow, knob[ParamId::f1Cutoff], smoothCoef, 1.0e-6f);
         f2CutoffNow = fromRest ? knob[ParamId::f2Cutoff] : glideTo (f2CutoffNow, knob[ParamId::f2Cutoff], smoothCoef, 1.0e-6f);
+        tuneNow = fromRest ? knob[ParamId::tune] : glideTo (tuneNow, knob[ParamId::tune], pitchKnobCoef, 1.0e-5f);
+        spreadNow = fromRest ? knob[ParamId::spread] : glideTo (spreadNow, knob[ParamId::spread], pitchKnobCoef, 1.0e-6f);
     }
     // At a control tick: the switch is done at once if the voice has ended, else the new model starts here, faded in.
     __attribute__ ((noinline)) void tickSwitch()
@@ -1747,9 +1755,10 @@ private:
         const bool snap = snapDue || quietTicks >= quietTicksToRest; // onto silence: the knobs apply at once
         snapDue = false;
         if (snap)
-            f1CutoffNow = knob[ParamId::f1Cutoff], f2CutoffNow = knob[ParamId::f2Cutoff];
+            f1CutoffNow = knob[ParamId::f1Cutoff], f2CutoffNow = knob[ParamId::f2Cutoff], tuneNow = knob[ParamId::tune],
+            spreadNow = knob[ParamId::spread];
         const float env = envLevel, lfo = lfoSlewed;
-        const float pitchMod = knob[ParamId::tune] + bend + knob[ParamId::lfoToPitch] * lfoToPitchSemitones * lfo;
+        const float pitchMod = tuneNow + bend + knob[ParamId::lfoToPitch] * lfoToPitchSemitones * lfo;
         const int m = (int) built;
         // Fold (Organ, Strings, Drone, Reed), FM depth (Metal), PWM depth (Chiptune) or short delay (Grain, Noise).
         const float c = character();
@@ -1770,7 +1779,7 @@ private:
         }
         if (! chordBuilt)
         {
-            float spread = knob[ParamId::spread] + knob[ParamId::lfoToSpread] * lfo + knob[ParamId::envToSpread] * env;
+            float spread = spreadNow + knob[ParamId::lfoToSpread] * lfo + knob[ParamId::envToSpread] * env;
             spread = spread < 0.0f ? 0.0f : spread > 1.0f ? 1.0f : spread;
             const float rootHz = 440.0f * dsp::exp2 ((pitchNow + pitchMod - 69.0f) / 12.0f);
             if (spreadIsInterval (m))

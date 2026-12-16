@@ -366,6 +366,8 @@ int check()
     click ("F1 Cutoff 0.5 to 0.8 at once, Res 0.6", -60.0);     // -18.8
     click ("F1 Low to High pass at once", -65.0);               // -4.0
     click ("Mixer Drive 0 to 1 at once", -45.0);                // -22.5
+    click ("Spread 0 to 1 at once", -55.0);                     // 0.4.2 -34.4
+    click ("Tune +12 at once", -60.0);                          // 0.4.2 -44.9
     const auto sweeps = zipperSweeps();
     auto zipper = [&] (const char* name, double limit) {
         for (const auto& s : sweeps)

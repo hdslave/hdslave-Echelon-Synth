@@ -1390,7 +1390,8 @@ void testSwitchReview()
     };
     for (const Change c : { Change { "Model", ParamId::model, 4.0f }, Change { "F1 Mode", ParamId::f1Mode, 1.0f },
                             Change { "F1 Cutoff", ParamId::f1Cutoff, 0.2f }, Change { "F2 Cutoff", ParamId::f2Cutoff, 0.3f },
-                            Change { "Mixer Drive", ParamId::mixerDrive, 1.0f } })
+                            Change { "Mixer Drive", ParamId::mixerDrive, 1.0f }, Change { "Tune", ParamId::tune, 12.0f },
+                            Change { "Spread", ParamId::spread, 1.0f } })
     {
         Run a, b;
         bool inPlace = true, ringing = true;
