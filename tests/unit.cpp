@@ -1351,6 +1351,184 @@ void testSequencerReview()
     }
 }
 
+// The independent review of 0.4.2 (2026-12-15): a key plate latched from Mono plays Chord's slots; a setting sent with
+// a note while the voice has ended (the spring still ringing) is in place for it, whatever order the two arrive in; a
+// slot coming into the band from over the top fades in.
+void testSwitchReview()
+{
+    testName = "switch review";
+    {
+        Run a, b;
+        b.engine.set (ParamId::playMode, 1.0f);
+        float most = 0.0f;
+        for (Run* r : { &a, &b })
+        {
+            r->engine.keyPress (0), r->engine.keyPress (2), r->engine.keyPress (4);
+            r->play (9600);
+        }
+        for (size_t i = 0; i < a.left.size(); ++i)
+            most = std::max (most, std::fabs (a.left[i] - b.left[i]));
+        check (a.engine.oscillatorsInChord() && most == 0.0f, "plates latched from Mono play as from Chord (%s, differ by %g)",
+               a.engine.oscillatorsInChord() ? "Chord's slots" : "the Mono stack", (double) most);
+    }
+    {
+        Run r;
+        r.engine.noteOn (48, 0.8f);
+        r.play (9600);
+        r.engine.keyPress (0), r.engine.keyPress (2), r.engine.keyPress (4);
+        r.play (48);
+        const bool fading = r.engine.oscillatorsSwitching();
+        r.play (336);
+        check (fading && ! r.engine.oscillatorsSwitching() && r.engine.oscillatorsInChord(),
+               "plates latched while a Mono note sounds fade through to Chord's slots");
+    }
+    struct Change
+    {
+        const char* name;
+        uint32_t id;
+        float value;
+    };
+    for (const Change c : { Change { "Model", ParamId::model, 4.0f }, Change { "F1 Mode", ParamId::f1Mode, 1.0f },
+                            Change { "F1 Cutoff", ParamId::f1Cutoff, 0.2f }, Change { "F2 Cutoff", ParamId::f2Cutoff, 0.3f },
+                            Change { "Mixer Drive", ParamId::mixerDrive, 1.0f } })
+    {
+        Run a, b;
+        bool inPlace = true, ringing = true;
+        for (Run* r : { &a, &b })
+        {
+            r->engine.noteOn (48, 0.8f);
+            r->play (4800);
+            r->engine.noteOff (48);
+            for (int k = 0; k < 30000 && ! r->engine.voiceEnded(); ++k)
+                r->play (16); // up to the tick where the voice has ended; the spring has not
+            ringing &= r->engine.voiceEnded() && r->peak (r->now() - 480) > 1.0e-4f;
+            if (r == &a)
+                r->engine.noteOn (48, 0.8f), r->engine.set (c.id, c.value);
+            else
+                r->engine.set (c.id, c.value), r->engine.noteOn (48, 0.8f);
+            r->play (1);
+            inPlace &= ! r->engine.oscillatorsSwitching() && ! r->engine.filterCrossing() && ! r->engine.controlsGliding();
+            r->play (4800);
+        }
+        float most = 0.0f;
+        for (size_t i = 0; i < a.left.size(); ++i)
+            most = std::max (most, std::fabs (a.left[i] - b.left[i]));
+        check (ringing && inPlace && most == 0.0f, "%s sent with a note after the voice ended: in place for it, in either order (%s%s, differ by %g)",
+               c.name, ringing ? "" : "the spring had stopped; ", inPlace ? "in place" : "not in place", (double) most);
+    }
+    {
+        Run r;
+        r.engine.set (ParamId::model, 4.0f), r.engine.set (ParamId::character, 0.0f), r.engine.set (ParamId::spread, 1.0f);
+        r.engine.noteOn (60, 0.8f); // C4: slot 7 at 33.5 kHz, over the top
+        r.play (4800);
+        const float before = r.engine.slotTopGain (7);
+        r.engine.noteOn (48, 0.8f), r.engine.noteOff (60); // legato to C3: slot 7 at 16.7 kHz, in the fade
+        r.play (1);
+        const float first = r.engine.slotTopGain (7);
+        r.play (96);
+        const float later = r.engine.slotTopGain (7);
+        check (before == 0.0f && first < 0.1f && later > 0.5f && later < 0.6f,
+               "a slot coming into the band from over the top fades in (%.2f, %.2f after a frame, %.2f 2 ms on)", (double) before,
+               (double) first, (double) later);
+    }
+}
+
+// 0.4.2: Noise's table is its register's sequence: from every state, the next 33 steps' levels and running sums are
+// the register's own (32 a sample at most, 33 when the sample's end rounds up), and the period's levels sum to +1
+// (64 highs, 63 lows).
+void testNoiseTable()
+{
+    testName = "noise table";
+    constexpr int size = (int) (sizeof (noiseTable.sum) / sizeof (noiseTable.sum[0]));
+    check (size >= noisePeriod + 33, "the table runs 33 steps past its period (%d)", size - noisePeriod);
+    int wrong = 0, places = 0;
+    bool seen[noisePeriod] = {};
+    for (uint32_t state = 1; state < 128; ++state)
+    {
+        const int at = noiseTable.place[state];
+        if (at < 0 || at >= noisePeriod || seen[at])
+            ++wrong;
+        else
+            seen[at] = true, ++places;
+        uint32_t r = state;
+        float sum = 0.0f;
+        for (int j = 0; j < 33 && at + j + 1 < size; ++j)
+        {
+            const float level = (r & 1u) ? 1.0f : -1.0f;
+            if (noiseTable.level[at + j] != level || noiseTable.sum[at + j + 1] - noiseTable.sum[at] != sum + level)
+                ++wrong;
+            sum += level;
+            r = (r >> 1) | (((r ^ (r >> 1)) & 1u) << 6);
+        }
+    }
+    float period = 0.0f;
+    for (int n = 0; n < noisePeriod; ++n)
+        period += noiseTable.level[n];
+    check (wrong == 0 && places == noisePeriod, "every state has its own place and the register's next 33 steps (%d wrong)", wrong);
+    check (period == 1.0f, "the period's levels sum to +1 (%.0f)", period);
+}
+
+// 0.4.2: a Model or Play Mode change while the voice sounds fades the oscillators out and back in over a few ms, and at
+// once while it is silent; F1's Mode crosses over likewise; reset and settle finish both.
+void testSwitches()
+{
+    testName = "switches";
+    {
+        Run r;
+        r.engine.set (ParamId::model, 4.0f);
+        check (! r.engine.oscillatorsSwitching(), "with nothing playing, a Model change takes effect at once");
+        r.engine.set (ParamId::f1Mode, 1.0f);
+        r.engine.noteOn (48, 0.8f);
+        r.play (1);
+        check (! r.engine.oscillatorsSwitching() && ! r.engine.filterCrossing(), "a note from rest starts in the new model and F1 Mode");
+        r.play (9600);
+        r.engine.noteOff (48);
+        r.play (4800);
+        r.engine.set (ParamId::model, 6.0f);
+        r.play (1);
+        check (r.engine.oscillatorsSwitching(), "a Model change in the release tail fades through");
+    }
+    {
+        Run r;
+        r.engine.noteOn (48, 0.8f);
+        r.play (9600);
+        r.engine.set (ParamId::model, 4.0f);
+        r.play (48);
+        check (r.engine.oscillatorsSwitching(), "a Model change while a note sounds fades through (1 ms on)");
+        r.play (288);
+        check (! r.engine.oscillatorsSwitching(), "done 7 ms on (out, the next tick, in)");
+        r.play (4800);
+        check (r.rms (r.now() - 2400) > 0.01, "the note sounds on in the new model (RMS %.3f)", r.rms (r.now() - 2400));
+        r.engine.set (ParamId::playMode, 1.0f); // releases the note: its release still sounds
+        r.play (48);
+        check (r.engine.oscillatorsSwitching(), "a Play Mode change while the voice sounds fades through");
+        r.play (288);
+        check (! r.engine.oscillatorsSwitching(), "and is done 7 ms on");
+        r.engine.noteOn (55, 0.8f);
+        r.play (4800);
+        r.engine.set (ParamId::f1Mode, 1.0f);
+        r.play (1);
+        check (r.engine.filterCrossing(), "an F1 Mode change while a note sounds crosses over");
+        r.play (192);
+        check (! r.engine.filterCrossing(), "the crossover is done 4 ms on");
+    }
+    for (int how = 0; how < 2; ++how)
+    {
+        Run r;
+        r.engine.noteOn (48, 0.8f);
+        r.play (9600);
+        r.engine.set (ParamId::model, 6.0f);
+        r.engine.set (ParamId::f1Mode, 1.0f);
+        r.play (48);
+        const bool both = r.engine.oscillatorsSwitching() && r.engine.filterCrossing();
+        if (how == 0)
+            r.engine.reset();
+        else
+            r.engine.settle();
+        check (both && ! r.engine.oscillatorsSwitching() && ! r.engine.filterCrossing(), "%s finishes both", how == 0 ? "reset" : "settle");
+    }
+}
+
 int main (int argc, char**)
 {
     testDrone();
@@ -1374,6 +1552,9 @@ int main (int argc, char**)
     testRandomShapes();
     testPlatesWithMidi();
     testSequencerReview();
+    testSwitches();
+    testNoiseTable();
+    testSwitchReview();
     if (argc > 1)
         reportLevels();
     std::printf ("unit: %d checks, %d failed\n", checks, failures);

@@ -30,6 +30,14 @@ constexpr int tickFrames = 16;
 constexpr int monoStackSize = 16;
 constexpr float chokeSeconds = 0.0015f; // a choke or a sound-off fades the sound out over this long
 constexpr float slotAttackSeconds = 0.002f, stealSeconds = 0.003f;
+// Switches that would step the sound while it plays (0.4.2, measured by tests/quality.cpp). A Model or Play Mode change
+// fades the oscillators out over switchSeconds, takes effect at the next control tick and fades them back in; F1's
+// Mode crosses from one output to the other over filterBlendSeconds. Both fades are S-shaped (smoothstep).
+constexpr float switchSeconds = 0.002f, filterBlendSeconds = 0.003f, topRampSeconds = 0.001f;
+// A slot fades out between topFadeLowHz and topFadeHighHz (both brought under 0.42 of the rate at low rates) instead of
+// playing on at 0.45 of the rate, where it only folds back into the band. A triangle's corners are band-limited
+// (two-point polyBLAMP) on slots over cornerLowHz, fully from cornerHighHz; under it the triangles are as they were.
+constexpr float topFadeLowHz = 15000.0f, topFadeHighHz = 19000.0f, cornerLowHz = 1000.0f, cornerHighHz = 2000.0f;
 
 // Spread on Organ and Strings: the slots' pitch ratios at full Spread are harmonics 1-8. The six other models take
 // one interval between neighbours instead (L1, spreadIsInterval in params.h).
@@ -53,6 +61,33 @@ constexpr float chipPwmSpan = 0.42f;
 constexpr float grainLowHz = 6.0f, grainRateStep = 1.15f, grainPhaseStep = 0.37f;
 constexpr float metalModRatio = 1.41421356f;
 constexpr int noisePeriod = 127; // the Noise model's 7-bit shift register repeats every 127 steps: its pitch
+constexpr float noiseMean = 1.0f / noisePeriod; // its sequence's mean (64 highs and 63 lows), taken out of the sound
+// The register's sequence from state 1, as levels of +1 and -1, run on past its period by the most steps a sample takes
+// (32, and 33 when the step carried in and the cap of 32 round up to 33), with its running sums: a sample's mean over
+// any span of steps is two lookups (0.4.2). place: where each register state falls in the sequence.
+struct NoiseTable
+{
+    float level[noisePeriod + 33] {}, sum[noisePeriod + 33] {};
+    uint8_t place[128] {};
+};
+constexpr NoiseTable makeNoiseTable()
+{
+    NoiseTable t;
+    uint32_t r = 1;
+    for (int n = 0; n < noisePeriod; ++n)
+    {
+        t.place[r] = (uint8_t) n;
+        t.level[n] = (r & 1u) ? 1.0f : -1.0f;
+        r = (r >> 1) | (((r ^ (r >> 1)) & 1u) << 6);
+    }
+    for (int n = noisePeriod; n < noisePeriod + 33; ++n)
+        t.level[n] = t.level[n - noisePeriod];
+    float sum = 0.0f;
+    for (int n = 0; n < noisePeriod + 33; ++n)
+        t.sum[n] = sum, sum += t.level[n];
+    return t;
+}
+inline constexpr NoiseTable noiseTable = makeNoiseTable();
 // The thump's pitch starts percFallDepth + 1 times over its final pitch (about 3.3 octaves) and falls back with a
 // time constant of percFallSeconds (L4, 2026-12-09; Phase 1 had 4 times and 12 ms).
 constexpr float percFallDepth = 9.0f, percFallSeconds = 0.040f;
@@ -111,6 +146,10 @@ public:
         tapLeft = (int) (0.0213f * rate);
         tapRight = (int) (0.0297f * rate);
         tankModDepth = 0.00025f * rate;
+        topFadeHigh = std::min (topFadeHighHz / rate, 0.42f), topFadeLow = topFadeHigh * (topFadeLowHz / topFadeHighHz);
+        topFadeScale = 1.0f / (topFadeHigh - topFadeLow);
+        cornerLow = cornerLowHz / rate, cornerHigh = cornerHighHz / rate, cornerScale = 1.0f / (cornerHigh - cornerLow);
+        topStep = 1.0f / std::max (1.0f, topRampSeconds * rate);
         for (int s = 0; s < slotCount; ++s) // Grain's window rates: the sample rate's alone
             grainInc[s] = (float) ((double) grainLowHz * std::pow ((double) grainRateStep, (double) s) / rate);
         frameNow = 0;
@@ -138,9 +177,10 @@ public:
             case ParamId::playMode:
                 modeChanged (true, wasDrone);
                 sequencerSwitched();
+                switchOscillators();
                 break;
             case ParamId::envMode: modeChanged (false, wasDrone); break;
-            case ParamId::model: modelChanged(); break;
+            case ParamId::model: switchOscillators(); break;
             case ParamId::lfoRate:
             case ParamId::lfoSync: reanchorLfo (old, id); break;
             case ParamId::seqRun:
@@ -167,6 +207,10 @@ public:
             const float t = smoothTarget (i);
             smooth[i] = { t, t, 0.0f };
         }
+        f1CutoffNow = knob[ParamId::f1Cutoff], f2CutoffNow = knob[ParamId::f2Cutoff];
+        f1Blending = false, f1Blend = f1HighPass ? 1.0f : 0.0f;
+        finishSwitch();
+        snapDue = true;
         controlDue = true;
     }
 
@@ -209,6 +253,11 @@ public:
         clearTank();
         f1.clear();
         f2.clear();
+        f1Blending = false, f1Blend = f1HighPass ? 1.0f : 0.0f;
+        f1CutoffNow = knob[ParamId::f1Cutoff], f2CutoffNow = knob[ParamId::f2Cutoff];
+        restartDue = 0;
+        finishSwitch();
+        unheardBefore = snapDue = true;
         wetFade = 1.0f;
         wetFading = pingDue = loopSeedDue = loopSeeded = false;
         playModeReport = false;
@@ -356,6 +405,7 @@ public:
             modeChanged (true, wasDrone);
             sequencerSwitched(); // out of Sequence: the sequencer stops, its own clock with it
             playModeReport = true;
+            switchOscillators();
         }
         chordOn (Owner::plate, -1, -1, -1, plate, platePitch (plate), knob[ParamId::stepVelocity (plate)]);
         ++triggerCount;
@@ -469,6 +519,16 @@ public:
     bool droneLatched() const { return drone == DroneState::latched; }
     bool droneArmed() const { return drone == DroneState::armed; }
     float dronePitch() const { return pitchTarget; }
+    bool oscillatorsSwitching() const { return switching != Switch::none; } // a Model or Play Mode change fading through
+    bool filterCrossing() const { return f1Blending; }                      // F1's Mode crossing over
+    bool oscillatorsInChord() const { return chordBuilt; }                  // the oscillators play Chord's slots
+    bool controlsGliding() const                                            // a cutoff knob or Mixer Drive on its way
+    {
+        return f1CutoffNow != knob[ParamId::f1Cutoff] || f2CutoffNow != knob[ParamId::f2Cutoff] || smooth[smoothDrive].start != driveGain
+               || smooth[smoothDrivePost].start != drivePost;
+    }
+    float slotTopGain (int s) const { return topNow[s]; }                   // the top fade's gain on a slot, now
+    bool voiceEnded() const { return voiceIdle(); }                         // nothing sounds but the spring
     uint32_t latchedPlates() const
     {
         uint32_t bits = 0;
@@ -485,6 +545,8 @@ public:
         return n;
     }
     bool resting() const { return quietTicks >= quietTicksToRest && voiceIdle(); }
+    // A switch would not be heard: the voice is silent, or it starts from rest (as the levels jump from rest).
+    bool unheard() const { return voiceIdle() || quietTicks >= quietTicksToRest; }
     // For the pages (read on the audio thread; the glue publishes them): Character as the model plays it now (with its
     // LFO and envelope routes), F1's cutoff in octaves over 20 Hz as last set (with Key Track, the envelope and the
     // wheel), how many notes, steps and key latches have started, whether anything of the voice sounds, and which
@@ -512,6 +574,10 @@ public:
     // --- Sound ----------------------------------------------------------------------------------------------------
     void render (float* left, float* right, uint32_t frames)
     {
+        if (controlDue && unheardBefore)
+            snapDue = true; // the host's events since the last call came while nothing was heard: they apply at once
+        if (frames == 0)
+            return;
         while (frames > 0)
         {
             // The sequencer first, as a note at this frame would come: what is due now plays, and the segment stops
@@ -534,6 +600,7 @@ public:
             frames -= n;
             frameNow += n;
         }
+        unheardBefore = unheard();
     }
 
 private:
@@ -561,7 +628,7 @@ private:
     {
         float start = 0.0f, next = 0.0f, step = 0.0f;
     };
-    enum { smoothOsc, smoothPerc, smoothDry, smoothWet, smoothOut, smoothReturn, smoothCount };
+    enum { smoothOsc, smoothPerc, smoothDry, smoothWet, smoothOut, smoothReturn, smoothDrive, smoothDrivePost, smoothCount };
 
     static constexpr int tankSize = 1 << 14; // 85 ms at 192 kHz; the loop is 37 ms
     static constexpr int combSize = 1 << 12; // the Noise model's short delay: up to 12 ms at 192 kHz
@@ -604,16 +671,32 @@ private:
     float percHp = 0.0f, percNoisePrev = 0.0f;
     dsp::Noise percNoise;
 
-    // The oscillators.
+    // The oscillators. `built` is the model they play and `chordBuilt` whether they play as Chord slots: both follow
+    // the knobs at once when nothing sounds, otherwise through the switch's fade (switchGain).
     Model built = Model::organ;
+    bool chordBuilt = false;
+    enum class Switch : uint8_t { none, out, waiting, in };
+    Switch switching = Switch::none;
+    float switchGain = 1.0f, switchStep = 0.0f;
     float phase[slotCount] {}, phaseB[slotCount] {}, inc[slotCount] {}, incB[slotCount] {};
-    float invInc[slotCount] {};                       // Strings, Chiptune: 1 / inc, for the band-limited steps
+    float invInc[slotCount] {}, invIncB[slotCount] {}; // Strings, Chiptune, Drone, Reed: 1 / inc, for the band-limited steps
+    float topGain[slotCount] {}, cornerWeight[slotCount] {};
+    // The top fade's gain as it plays, ramping to topGain over topRampSeconds. A slot is left out only when its gain
+    // is 0 and has got there, decided at a control tick, so where the host's blocks split decides nothing.
+    float topNow[slotCount] {}, topStep = 0.02f;
+    uint8_t topQuiet = 0;
+    // Whether the voice was unheard when the host's latest events came (read before them, at the last render's end),
+    // and so whether the settings they sent apply at once: then nothing depends on the order they came in.
+    bool unheardBefore = true, snapDue = false;
+    uint8_t restartDue = 0; // Chord slots given a note while the Mono stack fades out: they start at the switch
+    // In cycles a sample, from the rate (prepare): where the top fade and the corners' weight run, and 1 / their span.
+    float topFadeLow = 0.3f, topFadeHigh = 0.4f, topFadeScale = 10.0f, cornerLow = 0.02f, cornerHigh = 0.04f, cornerScale = 50.0f;
     float pwmWidth[slotCount] {}, pwmDc[slotCount] {}; // Chiptune: each pulse's width and the mean it would have
     float grainPhase[slotCount] {}, grainInc[slotCount] {};
     float foldPrevU[slotCount] {}, foldPrevF[slotCount] {}, foldPrevX[slotCount] {};
     float foldGain = 1.0f, fmIndex = 0.0f, modPhase = 0.0f, modInc = 0.0f;
-    uint32_t lfsr[slotCount] {};
-    float noiseSteps[slotCount] {}, noiseStepInc[slotCount] {};
+    int noisePlace[slotCount] {}; // Noise: where each slot's register is in its sequence, and how far into that step
+    float noiseSteps[slotCount] {}, noiseStepInc[slotCount] {}, noiseInvInc[slotCount] {};
     float comb[combSize] {};
     int combWrite = 0;
     float combDelayNow = 0.0f, combMix = 0.0f;
@@ -623,7 +706,9 @@ private:
 
     // Mixer, filters, VCA.
     dsp::Svf f1, f2;
-    bool f1HighPass = false;
+    bool f1HighPass = false, f1Blending = false;
+    float f1Blend = 0.0f, f1BlendStep = 0.0f; // F1's output from low pass (0) to high pass (1) while its Mode crosses over
+    float f1CutoffNow = 1.0f, f2CutoffNow = 1.0f; // the cutoff knobs, gliding
     float driveGain = 1.0f, drivePost = mixHeadroom;
     float returnSample = 0.0f, returnGainTarget = 0.0f;
     bool returnRuns = false, loopSeedDue = false, loopSeeded = false, returnLimits = false;
@@ -714,7 +799,21 @@ private:
         // Mixer drive: 0 to 24 dB into the clip, with half of it taken back after.
         driveGain = (float) std::exp ((double) knob[ParamId::mixerDrive] * std::log (16.0));
         drivePost = mixHeadroom / (float) std::sqrt ((double) driveGain);
-        f1HighPass = knob[ParamId::f1Mode] >= 0.5f;
+        if (snapDue || quietTicks >= quietTicksToRest) // onto silence the drive applies at once, between ticks too
+            smooth[smoothDrive] = { driveGain, driveGain, 0.0f }, smooth[smoothDrivePost] = { drivePost, drivePost, 0.0f };
+        switchStep = 1.0f / std::max (1.0f, switchSeconds * rate);
+        const bool highPass = knob[ParamId::f1Mode] >= 0.5f;
+        if (highPass != f1HighPass)
+        {
+            // F1's Mode crosses over from the output it plays (where a crossing under way has got to), unless at rest.
+            if (! f1Blending)
+                f1Blend = f1HighPass ? 1.0f : 0.0f;
+            f1HighPass = highPass;
+            f1BlendStep = (highPass ? 1.0f : -1.0f) / std::max (1.0f, filterBlendSeconds * rate);
+            f1Blending = ! (snapDue || unheard());
+            if (! f1Blending)
+                f1Blend = highPass ? 1.0f : 0.0f;
+        }
         resonanceOf (knob[ParamId::f1Resonance], f1);
         resonanceOf (knob[ParamId::f2Resonance], f2);
         // The spring: the loop falls 60 dB in Spring Decay; damping by Spring Tone.
@@ -782,7 +881,9 @@ private:
             case smoothDry: return 1.0f - mix;
             case smoothWet: return mix * springWetTrim;
             case smoothOut: return outputGain (knob[ParamId::output]);
-            default: return returnGainTarget;
+            case smoothReturn: return returnGainTarget;
+            case smoothDrive: return driveGain;
+            default: return drivePost;
         }
     }
 
@@ -816,17 +917,61 @@ private:
             armDrone();
     }
 
-    void modelChanged()
+    // Model or Play Mode moved: the oscillators take the new model, and play as Chord slots or not, at once while they
+    // are silent or start from rest; while they sound, they fade out over switchSeconds, switch at the next control
+    // tick and fade in.
+    // These run when a knob moves, not each sample, and stay out of line: inlined into their callers they would use up
+    // the compiler's inlining budget for this file, and the functions it then stopped inlining (the LFO, the tick)
+    // would round differently (their multiply-adds fused otherwise), which the fingerprints hold.
+    Model modelKnob() const
     {
         const int m = (int) knob[ParamId::model];
-        const Model next = (Model) (m < 0 ? 0 : m > 7 ? 7 : m);
-        if (next == built)
-            return;
-        built = next;
-        // Nothing of the last model carries over: the short delay's history and the folder's memory start clean.
-        std::memset (comb, 0, sizeof (comb));
-        for (int s = 0; s < slotCount; ++s)
-            foldPrevU[s] = foldPrevF[s] = foldPrevX[s] = 0.0f;
+        return (Model) (m < 0 ? 0 : m > 7 ? 7 : m);
+    }
+    __attribute__ ((noinline)) void switchOscillators()
+    {
+        if (unheardBefore)
+            finishSwitch();
+        else if ((modelKnob() != built || chordMode() != chordBuilt) && (switching == Switch::none || switching == Switch::in))
+            switching = Switch::out;
+    }
+    __attribute__ ((noinline)) void finishSwitch()
+    {
+        applySwitch();
+        switching = Switch::none, switchGain = 1.0f;
+    }
+    // The cutoff knobs glide as the levels do (a stepped knob rings a resonant filter at each step); from rest they jump.
+    __attribute__ ((noinline)) void glideCutoffs (bool fromRest)
+    {
+        f1CutoffNow = fromRest ? knob[ParamId::f1Cutoff] : glideTo (f1CutoffNow, knob[ParamId::f1Cutoff], smoothCoef, 1.0e-6f);
+        f2CutoffNow = fromRest ? knob[ParamId::f2Cutoff] : glideTo (f2CutoffNow, knob[ParamId::f2Cutoff], smoothCoef, 1.0e-6f);
+    }
+    // At a control tick: the switch is done at once if the voice has ended, else the new model starts here, faded in.
+    __attribute__ ((noinline)) void tickSwitch()
+    {
+        if (unheard())
+            finishSwitch();
+        else if (switching == Switch::waiting)
+            applySwitch(), switching = Switch::in;
+    }
+    __attribute__ ((noinline)) void applySwitch()
+    {
+        const Model next = modelKnob();
+        if (next != built)
+        {
+            built = next;
+            // Nothing of the last model carries over: the short delay's history and the folder's memory start clean.
+            std::memset (comb, 0, sizeof (comb));
+            for (int s = 0; s < slotCount; ++s)
+                foldPrevU[s] = foldPrevF[s] = foldPrevX[s] = 0.0f;
+        }
+        chordBuilt = chordMode();
+        if (chordBuilt)
+            for (int s = 0; s < slotCount; ++s)
+                if ((restartDue >> s) & 1u)
+                    restartSlot (s);
+        restartDue = 0;
+        controlDue = true;
     }
 
     // --- The envelope ----------------------------------------------------------------------------------------------
@@ -1018,7 +1163,7 @@ private:
         phase[s] = (float) s * 0.03f; // close starting phases: a unison stack starts near full level
         phaseB[s] = phase[s] + 0.1f;
         foldPrevU[s] = foldPrevF[s] = foldPrevX[s] = 0.0f;
-        lfsr[s] = 1u + (uint32_t) s * 15u;
+        noisePlace[s] = noiseTable.place[1u + (uint32_t) s * 15u]; // the register's seed, 1 + 15 s
         noiseSteps[s] = 0.0f;
         const float g = (float) s * grainPhaseStep;
         grainPhase[s] = g - (float) (int) g;
@@ -1065,7 +1210,10 @@ private:
         else
         {
             s.gain = 0.0f, s.ramp = Ramp::up, s.soundNote = note;
-            restartSlot (index);
+            if (chordBuilt)
+                restartSlot (index);
+            else
+                restartDue |= (uint8_t) (1u << index); // the Mono stack still plays this slot while it fades out
         }
         lastNote = note, haveNote = true;
         if (firstHeld)
@@ -1527,13 +1675,21 @@ private:
             if (s.ramp == Ramp::waiting)
             {
                 if (s.held)
-                    s.soundNote = s.note, s.ramp = Ramp::up, restartSlot (i);
+                {
+                    s.soundNote = s.note, s.ramp = Ramp::up;
+                    if (chordBuilt)
+                        restartSlot (i);
+                    else
+                        restartDue |= (uint8_t) (1u << i);
+                }
                 else
                     s = Slot {};
             }
             else if (s.owner != Owner::none && (s.ramp == Ramp::done || (! s.held && envStage == Stage::idle)))
                 s = Slot {};
         }
+        if (switching != Switch::none)
+            tickSwitch();
         oscRestTick = voiceIdle();
         // LFO with its slew.
         const float raw = lfoRaw (frameNow);
@@ -1559,6 +1715,7 @@ private:
             s.next = glideTo (s.start, smoothTarget (i), smoothCoef, 1.0e-6f);
             s.step = (s.next - s.start) * (1.0f / (float) tickFrames);
         }
+        glideCutoffs (fromRest);
         // Resting, nothing can sound before an event wakes it, and every event that can sets controlDue: the
         // coefficients (applyControl keeps no state) wait for it.
         if (! resting())
@@ -1587,6 +1744,10 @@ private:
         controlDue = false;
         if (dirty)
             recomputeCoefficients();
+        const bool snap = snapDue || quietTicks >= quietTicksToRest; // onto silence: the knobs apply at once
+        snapDue = false;
+        if (snap)
+            f1CutoffNow = knob[ParamId::f1Cutoff], f2CutoffNow = knob[ParamId::f2Cutoff];
         const float env = envLevel, lfo = lfoSlewed;
         const float pitchMod = knob[ParamId::tune] + bend + knob[ParamId::lfoToPitch] * lfoToPitchSemitones * lfo;
         const int m = (int) built;
@@ -1607,12 +1768,12 @@ private:
                 pwmWidth[s] = w, pwmDc[s] = 2.0f * w - 1.0f;
             }
         }
-        if (! chordMode())
+        if (! chordBuilt)
         {
             float spread = knob[ParamId::spread] + knob[ParamId::lfoToSpread] * lfo + knob[ParamId::envToSpread] * env;
             spread = spread < 0.0f ? 0.0f : spread > 1.0f ? 1.0f : spread;
             const float rootHz = 440.0f * dsp::exp2 ((pitchNow + pitchMod - 69.0f) / 12.0f);
-            if (spreadIsInterval ((int) knob[ParamId::model]))
+            if (spreadIsInterval (m))
             {
                 // One interval between neighbours, 0 to an octave over the knob: slot s sits s intervals over the root.
                 const float step = spread * (spreadIntervalSemitones / 12.0f);
@@ -1648,11 +1809,12 @@ private:
             modInc = std::min (440.0f * dsp::exp2 ((lastNote + pitchMod - 69.0f) / 12.0f) * metalModRatio / rate, 0.45f);
             oscNorm = modelTrim[m] * chordNormNow;
         }
+        settleTops (snap);
         // Filters: cutoffs in octaves over 20 Hz, with Key Track (no shift at C4), the envelope (F1), the LFO (F2) and
         // the mod wheel (F1, up to an octave).
         const float track = knob[ParamId::keyTrack] * (keyTrackNow - 60.0f) / 12.0f;
-        const float o1 = knob[ParamId::f1Cutoff] * cutoffOctaves + track + knob[ParamId::envToF1] * envToF1Octaves * env + wheel;
-        const float o2 = knob[ParamId::f2Cutoff] * cutoffOctaves + track + knob[ParamId::lfoToF2] * lfoToF2Octaves * lfo;
+        const float o1 = f1CutoffNow * cutoffOctaves + track + knob[ParamId::envToF1] * envToF1Octaves * env + wheel;
+        const float o2 = f2CutoffNow * cutoffOctaves + track + knob[ParamId::lfoToF2] * lfoToF2Octaves * lfo;
         f1Shown = o1;
         f1.set (dsp::prewarp (cutoffFrom (o1), rate), f1.k);
         f2.set (dsp::prewarp (cutoffFrom (o2), rate), f2.k);
@@ -1660,21 +1822,44 @@ private:
         f2.seed();
         springWidthNow = knob[ParamId::springWidth];
     }
+    // Onto silence, or on a Chord slot not yet sounding, the top fade's gain takes its place at once; then which slots
+    // sit out until the next tick (out of line, so the tick's arithmetic does not move with it).
+    __attribute__ ((noinline)) void settleTops (bool snap)
+    {
+        uint8_t quiet = 0;
+        for (int s = 0; s < slotCount; ++s)
+        {
+            if (snap || (chordBuilt && slot[s].gain <= 0.0f))
+                topNow[s] = topGain[s];
+            if (topGain[s] <= 0.0f && topNow[s] <= 0.0f)
+                quiet |= (uint8_t) (1u << s);
+        }
+        topQuiet = quiet;
+    }
     float cutoffFrom (float octaves) const
     {
         const float hz = cutoffLowHz * dsp::exp2 (octaves);
         return hz < 16.0f ? 16.0f : hz > 0.45f * rate ? 0.45f * rate : hz;
     }
-    void setSlotHz (int s, float hz)
+    // Always inlined where it is called: its callers' arithmetic (and where the compiler fuses its multiply-adds, which
+    // the fingerprints hold) must not depend on how big this grows.
+    __attribute__ ((always_inline)) inline void setSlotHz (int s, float hz)
     {
-        const float i = std::min (hz / rate, 0.45f);
+        const float f = hz / rate, i = std::min (f, 0.45f);
         if (built == Model::reed)
             inc[s] = i * (1.0f / reedPairRatio), incB[s] = std::min (i * reedPairRatio, 0.45f);
         else
             inc[s] = i, incB[s] = i;
         if (built == Model::strings || built == Model::chiptune)
             invInc[s] = 1.0f / i;
+        else if (built == Model::drone || built == Model::reed)
+            invInc[s] = 1.0f / inc[s], invIncB[s] = 1.0f / incB[s];
+        // The top fade and the corners' weight, by the unclamped increment.
+        topGain[s] = f <= topFadeLow ? 1.0f : f >= topFadeHigh ? 0.0f : (topFadeHigh - f) * topFadeScale;
+        cornerWeight[s] = f <= cornerLow ? 0.0f : f >= cornerHigh ? 1.0f : (f - cornerLow) * cornerScale;
         noiseStepInc[s] = std::min ((float) noisePeriod * hz / rate, 32.0f);
+        if (built == Model::noise)
+            noiseInvInc[s] = 1.0f / std::max (noiseStepInc[s], 1.0e-9f);
     }
 
     void clearTank()
@@ -1729,7 +1914,7 @@ private:
     // The oscillator mix of one segment (at most a tick) into `out`, before Osc Level.
     void renderOscillators (float* out, uint32_t n)
     {
-        const bool chord = chordMode();
+        const bool chord = chordBuilt;
         float gains[slotCount][tickFrames];
         if (chord)
             slotGains (gains, n);
@@ -1748,12 +1933,29 @@ private:
         }
         for (uint32_t i = 0; i < n; ++i)
             out[i] = 0.0f;
+        float top[tickFrames];
         // One loop a model (the model chosen once a slot, not each sample).
         for (int s = 0; s < slotCount; ++s)
         {
             if (chord && slot[s].owner == Owner::none)
                 continue;
+            if ((topQuiet >> s) & 1u) // over topFadeHighHz: nothing of it would land in the band but what folds back
+                continue;
+            const float tg = topGain[s];
+            float tn = topNow[s];
             const float* gs = chord ? gains[s] : nullptr;
+            if (tg < 1.0f || tn < 1.0f) // fading out towards the top: its gain joins the Chord gains, or stands in for them
+            {
+                float* g = chord ? gains[s] : top;
+                const float step = topStep; // a slot crossing the band ramps there, so a pitch jump steps no gain
+                for (uint32_t i = 0; i < n; ++i)
+                {
+                    tn = tn < tg ? std::min (tn + step, tg) : std::max (tn - step, tg);
+                    g[i] = chord ? g[i] * tn : tn;
+                }
+                gs = g;
+            }
+            topNow[s] = tn;
             switch (built)
             {
                 case Model::organ: slotLoop<Model::organ> (s, out, n, mod, gs); break;
@@ -1769,8 +1971,19 @@ private:
         if (built == Model::noise || built == Model::grain)
             shortDelay (out, n);
         const float norm = oscNorm;
-        for (uint32_t i = 0; i < n; ++i)
-            out[i] *= norm;
+        if (switching == Switch::none)
+            for (uint32_t i = 0; i < n; ++i)
+                out[i] *= norm;
+        else
+            for (uint32_t i = 0; i < n; ++i)
+            {
+                if (switching == Switch::out && (switchGain -= switchStep) <= 0.0f)
+                    switchGain = 0.0f, switching = Switch::waiting;
+                else if (switching == Switch::in && (switchGain += switchStep) >= 1.0f)
+                    switchGain = 1.0f, switching = Switch::none;
+                const float u = switchGain; // an S-shaped fade (smoothstep): no corner where it starts or ends
+                out[i] *= norm * (u * u * (3.0f - 2.0f * u));
+            }
     }
 
     // One slot's oscillator over a segment, for model M, added into out (times its Chord gains when gs is given).
@@ -1780,7 +1993,8 @@ private:
         const float g = foldGain;
         float p = phase[s], pb = phaseB[s], gp = grainPhase[s];
         const float in = inc[s], inb = incB[s], idt = invInc[s], gi = grainInc[s], w = pwmWidth[s], dc = pwmDc[s];
-        (void) mod, (void) inb, (void) idt, (void) gi, (void) w, (void) dc, (void) g;
+        const float idtb = invIncB[s], cw = cornerWeight[s];
+        (void) mod, (void) inb, (void) idt, (void) gi, (void) w, (void) dc, (void) g, (void) idtb, (void) cw;
         for (uint32_t i = 0; i < n; ++i)
         {
             float x;
@@ -1795,6 +2009,8 @@ private:
                     const float ta = p < 0.5f ? 4.0f * p - 1.0f : 3.0f - 4.0f * p;
                     const float tb = pb < 0.5f ? 4.0f * pb - 1.0f : 3.0f - 4.0f * pb;
                     raw = 0.5f * (ta + tb);
+                    if (cw > 0.0f) // a fast slot: the corners band-limited
+                        raw += cw * 4.0f * (in * corners (p, in, idt) + inb * corners (pb, inb, idtb));
                     pb += inb;
                     if (pb >= 1.0f)
                         pb -= 1.0f;
@@ -1815,7 +2031,12 @@ private:
             else if constexpr (M == Model::strings) // a band-limited saw (PolyBLEP), then the folder
                 x = folded (s, 2.0f * p - 1.0f - polyBlep (p, in, idt), g);
             else if constexpr (M == Model::drone) // a triangle, then the folder
-                x = folded (s, p < 0.5f ? 4.0f * p - 1.0f : 3.0f - 4.0f * p, g);
+            {
+                float tri = p < 0.5f ? 4.0f * p - 1.0f : 3.0f - 4.0f * p;
+                if (cw > 0.0f) // a fast slot: the corners band-limited
+                    tri += cw * 8.0f * in * corners (p, in, idt);
+                x = folded (s, tri, g);
+            }
             else if constexpr (M == Model::chiptune)
             {
                 // A band-limited pulse (PolyBLEP at both edges), less the mean its width gives it, so moving the width
@@ -1840,14 +2061,15 @@ private:
             }
             else
             {
-                float steps = noiseSteps[s] + noiseStepInc[s];
-                int k = (int) steps;
-                steps -= (float) k;
-                uint32_t r = lfsr[s];
-                while (k-- > 0)
-                    r = (r >> 1) | (((r ^ (r >> 1)) & 1u) << 6);
-                lfsr[s] = r, noiseSteps[s] = steps;
-                x = (r & 1u) ? 1.0f : -1.0f;
+                // The register's mean over the sample, not its value at one point of it (its steps fall between
+                // samples), less its sequence's mean: the running sum where the sample ends less where it began.
+                const int at = noisePlace[s];
+                const float from = noiseSteps[s], to = from + noiseStepInc[s];
+                const int steps = (int) to, end = at + steps;
+                const float left = to - (float) steps;
+                const float area = (noiseTable.sum[end] + left * noiseTable.level[end]) - (noiseTable.sum[at] + from * noiseTable.level[at]);
+                x = area * noiseInvInc[s] - noiseMean;
+                noisePlace[s] = end >= noisePeriod ? end - noisePeriod : end, noiseSteps[s] = left;
             }
             p += in;
             if (p >= 1.0f)
@@ -1872,6 +2094,23 @@ private:
             x = dsp::fold (0.5f * (u + foldPrevU[s])).tri;
         foldPrevU[s] = u, foldPrevF[s] = f.integral, foldPrevX[s] = raw;
         return x;
+    }
+    // A triangle's two corners (its slope turning by +8 at t = 0 and by -8 at t = 0.5, in turns) smoothed over a sample
+    // either side: two-point polyBLAMP, (1 - |d|)^3 / 6 of the slope's turn a sample, d samples from the corner. Times
+    // 8 dt (the turn a sample), added to the triangle.
+    static inline float corners (float t, float dt, float idt)
+    {
+        auto blamp = [dt, idt] (float u) {
+            float d;
+            if (u < dt)
+                d = 1.0f - u * idt;
+            else if (u > 1.0f - dt)
+                d = 1.0f - (1.0f - u) * idt;
+            else
+                return 0.0f;
+            return d * d * d * (1.0f / 6.0f);
+        };
+        return blamp (t) - blamp (t < 0.5f ? t + 0.5f : t - 0.5f);
     }
     // A step of -2 at t = 0 (and +2 for a rising edge, subtracted), smoothed over a sample either side: two-sample
     // polynomial band-limiting (PolyBLEP) for a phase t in [0, 1) moving dt a sample.
@@ -2035,7 +2274,7 @@ private:
         else
             renderOscillators (osc, n);
         const Smoothed sOsc = smooth[smoothOsc], sPerc = smooth[smoothPerc], sDry = smooth[smoothDry], sWet = smooth[smoothWet],
-                       sOut = smooth[smoothOut], sRet = smooth[smoothReturn];
+                       sOut = smooth[smoothOut], sRet = smooth[smoothReturn], sDrive = smooth[smoothDrive], sPost = smooth[smoothDrivePost];
         float peak = tickPeak;
         const bool saturate1 = f1.sat > 0.0f, saturate2 = f2.sat > 0.0f;
         const bool envOpensVca = ! droneMode(); // in Drone the hold alone opens it for the oscillators (L3)
@@ -2063,13 +2302,24 @@ private:
                     x += percSound() * percLevelKnob * (pg * inv);
             }
             // Mixer drive, then F1 into F2, then the VCA.
-            x = drivePost * dsp::softClip (driveGain * x * (1.0f / mixHeadroom));
+            const float drive = sDrive.start + sDrive.step * k, post = sPost.start + sPost.step * k;
+            x = post * dsp::softClip (drive * x * (1.0f / mixHeadroom));
             float low, high;
             if (saturate1)
                 f1.runSaturating (x, low, high);
             else
                 f1.run (x, low, high);
-            const float into2 = f1HighPass ? high : low;
+            float into2;
+            if (f1Blending) // F1's Mode crossing over
+            {
+                f1Blend += f1BlendStep;
+                if (f1Blend >= 1.0f || f1Blend <= 0.0f)
+                    f1Blend = f1HighPass ? 1.0f : 0.0f, f1Blending = false;
+                const float u = f1Blend; // S-shaped, as the oscillators' switch
+                into2 = low + (high - low) * (u * u * (3.0f - 2.0f * u));
+            }
+            else
+                into2 = f1HighPass ? high : low;
             if (saturate2)
                 f2.runSaturating (into2, low, high);
             else

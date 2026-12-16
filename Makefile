@@ -7,6 +7,7 @@
 #   make bench      build/bench: renders the bench's patches; tools/bench.sh counts its instructions
 #   make render     build/render: writes the preview renders to build/previews/
 #   make render-ear the checks for the ear (levels the previews' matching hides) to build/ear/
+#   make quality    build/quality: measures aliasing, clicks, zipper noise and DC (tests/quality.cpp)
 #   make strands    build/strands: the D5 strand renderer; tools/bench.sh counts it too
 #   make build/pagebench  the MPC page's paint, a frame at a time; tools/bench.sh counts it too
 #   make sanitize   the engine and host tests and the fingerprint's scenarios under AddressSanitizer and UBSan
@@ -27,7 +28,7 @@ SOURCES := src/echelon.cpp
 HEADERS := src/dsp.h src/engine.h src/params.h src/presets.h src/steps.h src/screen.h src/melodee_screen.h src/ui/page.h src/ui/font.h src/ui/strands.h \
            src/screen_sp16.h third_party/sp16plugins/sixteen/screen.h third_party/sp16plugins/sixteen/screen-v1.h
 
-.PHONY: all test bench render render-ear strands clean fingerprint-update sanitize sp16 sp16-test sp16-bench
+.PHONY: all test bench render render-ear quality strands clean fingerprint-update sanitize sp16 sp16-test sp16-bench
 all: $(OUT)/Echelon.clap
 
 $(OUT)/Echelon.clap: $(SOURCES) $(HEADERS) src/exports.map Makefile
@@ -53,10 +54,11 @@ $(OUT)/fingerprint: tests/fingerprint.cpp tests/fingerprint_scenarios.h tests/ha
 	@mkdir -p $(OUT)
 	$(CXX) -std=c++17 -O2 $(WARN) $(HOST_INCLUDES) tests/fingerprint.cpp -ldl -o $@
 
-test: $(OUT)/Echelon.clap $(OUT)/test/Echelon-loadhook.clap $(OUT)/host $(OUT)/unit $(OUT)/fingerprint
+test: $(OUT)/Echelon.clap $(OUT)/test/Echelon-loadhook.clap $(OUT)/host $(OUT)/unit $(OUT)/fingerprint $(OUT)/quality
 	$(OUT)/unit
 	$(OUT)/host $(OUT)/Echelon.clap $(OUT)/test/Echelon-loadhook.clap $(OUT)
 	$(OUT)/fingerprint $(OUT)/Echelon.clap tests/fingerprint.txt > /dev/null
+	$(OUT)/quality check
 
 # The sound's hashes after a change meant to change the sound (see tests/fingerprint.cpp).
 fingerprint-update: $(OUT)/Echelon.clap $(OUT)/fingerprint
@@ -80,6 +82,13 @@ render: $(OUT)/render
 render-ear: $(OUT)/render
 	@mkdir -p $(OUT)/ear
 	$(OUT)/render --ear $(OUT)/ear
+
+$(OUT)/quality: tests/quality.cpp $(SOURCES) $(HEADERS) Makefile
+	@mkdir -p $(OUT)
+	$(CXX) -std=c++17 $(OPT) $(WARN) -Ithird_party/clap/include -Isrc tests/quality.cpp -o $@
+
+quality: $(OUT)/quality
+	$(OUT)/quality
 
 $(OUT)/strands: tests/strands.cpp Makefile
 	@mkdir -p $(OUT)

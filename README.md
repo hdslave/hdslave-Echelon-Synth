@@ -2,15 +2,16 @@
 
 > **Work in progress: Phase 3's two pages are built.** 0.4.0 added the MPC Sample's page and the SP-16's to 0.3.0's
 > engine (all eight models, the eight-step sequencer, the four lineage changes); 0.4.1 gives the MPC page a way to
-> Copy, Paste, Undo and Ping without Shift+Push. The sound is 0.3.0's to the bit. No
-> desktop build yet. **Not yet run on the MPC Sample or the SP-16 hardware** (the pages were checked in hdslaveOS's
+> Copy, Paste, Undo and Ping without Shift+Push. 0.4.2 cleans the sound where it measured dirty: clicks when a switch
+> or a knob jumps, zipper noise, aliasing near the top and Noise's offset ("Sound quality"). Ten of the twelve presets,
+> Init and Reed Chord among them, play as before to the bit; Noise Comb and Drone Fifths changed. No desktop build yet. **Not yet run on the MPC Sample or the SP-16 hardware** (the pages were checked in hdslaveOS's
 > CLAP host and in a DriftOS preview), and not yet judged by ear.
 
 **An eight-oscillator paraphonic synthesizer as a CLAP plug-in for the Akai MPC Sample (and, later, the SP-16 and
 desktops).** It is modelled on the signal flow of Eowave's Quadrantid Swarm: eight oscillators of one model played
 as a stack (Mono) or as eight notes (Chord), a percussion voice, two filters, one VCA, a Drone latch, and a spring
 reverb whose return feeds back into the mixer. Hosts list it as **hdslave Echelon** (id `com.hdslave.echelon`,
-version 0.4.1). The hardware's name appears only in this README; the plug-in's names, presets and texts are its own.
+version 0.4.2). The hardware's name appears only in this README; the plug-in's names, presets and texts are its own.
 Echelon is not made or endorsed by Eowave and contains none of its code or artwork.
 
 The full list of synths and drum machines is [hdslave Synths & Drum Machines](https://github.com/hdslave/hdslave-Synths-and-Drum-Machines).
@@ -280,9 +281,13 @@ sequence up with the song's place; the plan gives both rules and not their order
   band-limited return is for the ear.
 - **The self-oscillating filters' level** is set the same way: alone, the tone sits 2–4 dB over Init's held note
   (unit test: 0.9–6.9 dB), whatever the cutoff.
-- **Oscillators past 0.45 × the rate are held there**, so at a wide interval and a high note several stack just under
-  the Nyquist frequency (Noise: its register then runs at its cap of 32 steps a sample, which is why hot Noise in Mono
-  costs more). Whether they should fall silent instead is open.
+- **Oscillators near the top fade out** (0.4.2). Over 15 kHz an oscillator fades, and over 19 kHz it is not played
+  (both limits come down to keep under 0.42 × the rate at low rates). A slot that crosses the band (a legato jump, a
+  glide, the pitch wheel) ramps there over 1 ms, so its gain never steps. Up there an oscillator added mostly alias
+  tones folded back into the band: at a wide interval and a high note several stacked just under the Nyquist
+  frequency. Their pitch is still held at 0.45 × the rate. The fade goes by the note's pitch, so it takes Noise's
+  slots too, though their register stops at 32 steps a sample from about 12.1 kHz (at 48 kHz): its 127-step sequence
+  then repeats about every four samples, a tone near 12.1 kHz with its aliases, and that is what the fade takes out.
 - **CC 123 releases MIDI notes only**; the Drone latch and the key plates stay (the plan: they end by their own
   Release or a sound-off path). CC 120, a choke of every key and a host sound-off fade everything out in 1.5 ms and
   clear the spring.
@@ -294,7 +299,10 @@ sequence up with the song's place; the plan gives both rules and not their order
   number would have drawn it. Every later step is drawn as it would be.
 - **From rest, levels jump.** After 4,096 silent frames (the spring cleared), Osc Level, Perc Level, Spring Mix,
   Spring Return and Output take a new value at once instead of ramping, so settings sent with a note from silence
-  are in place for it.
+  are in place for it. So do 0.4.2's glides: both cutoff knobs and Mixer Drive. Those glides, a Model, Play Mode or F1
+  Mode change and the top fade also take effect at once whenever the voice has ended, while the spring's tail still
+  rings (nothing before the spring sounds then): what the host sends with a note is in place for it in whatever order
+  it comes, decided by whether the voice was silent before the events, not by which came first.
 
 ## Levels (measured, not judged)
 
@@ -309,7 +317,9 @@ note (C2, C3, C4, C5 averaged), Spread 0, spring off, 1–3 s (Phase 1's four mo
 
 The folds lose level as they rise; FM keeps it. No single trim levels them, so Phase 1's four trims are left at 1
 until the owner decides how level should follow Character. The table is the same in 0.2.0 and 0.3.0: at Spread 0
-those models play as before.
+those models play as before. 0.4.2 plays Noise 0.4–0.5 dB quieter (a held C3 at Character 0, 0.5 and 1: −14.6,
+−19.4 and −18.7 dBFS, against −14.1, −19.0 and −18.2): averaged over each sample, it loses the aliased power the
+point samples carried. The other three are as before.
 
 The four models 0.3.0 adds were set by measurement to Phase 1's four in a chord: RMS of eight held notes (C3 to C5)
 at Init, spring off, 0.5–1.5 s (`build/unit levels`). Before trimming, Strings and Drone sat among the four
@@ -318,10 +328,11 @@ at Init, spring off, 0.5–1.5 s (`build/unit levels`). Before trimming, Strings
 
 | | Organ | Strings | Drone | Reed | Metal | Chiptune | Grain | Noise |
 |---|---|---|---|---|---|---|---|---|
-| Chord | −14.4 | −13.4 | −13.4 | −13.6 | −11.9 | −13.2 | −13.4 | −13.5 dBFS |
-| Mono | −22.0 | **−28.3** | −18.3 | −18.3 | −16.7 | −18.0 | −16.2 | −17.9 dBFS |
+| Chord | −14.4 | −13.4 | −13.4 | −13.6 | −11.9 | −13.2 | −13.4 | −14.5 dBFS |
+| Mono | −22.0 | **−28.3** | −18.3 | −18.3 | −16.7 | −18.0 | −16.2 | −18.5 dBFS |
 
-In Mono at Init, Strings plays 6.3 dB under Organ and about 10 dB under the rest: at Init's Spread its eight saws sit
+Noise is 0.4.2's: in 0.3.0 and 0.4.1 it read −13.5 in Chord and −17.9 in Mono, so the four's mean in Chord is now
+−13.6. In Mono at Init, Strings plays 6.3 dB under Organ and about 10 dB under the rest: at Init's Spread its eight saws sit
 in the beating zone, started a little apart in phase, and their upper harmonics partly cancel. Chord is matched; how
 Mono should be is for the ear. Eight notes in Chord play 2.8 (Grain) to 7.6 dB (Organ) louder than a Mono stack of
 the same model, Strings 14.9 dB.
@@ -329,6 +340,97 @@ The previews as played span 12 LU: Kicks −14.0, Interval Stack −15.0, Stack 
 −17.0, Sequence Over a Drone −18.4, Drone Fifths −19.1, Folded Stack −19.3, Folded Strings −20.7, Spring Drone −22.0,
 Grain Cloud −23.0, Metal Steps −23.2, Chip Sequence −25.9, Metal Rhythm −26.1 LUFS (its hits peaking 23.8 dB over its
 loudness). Chip Sequence's Output is 0.85 (the others' 0.6–0.62): at 0.6 it played at −32.0 LUFS.
+
+## Sound quality (measured, 0.4.2)
+
+Nothing here was judged by ear. `make quality` (`tests/quality.cpp`) measures what an ear tends to catch first,
+and `make test` runs `quality check`: 21 limits, every one of which 0.4.1 fails.
+
+- **Clicks and zipper noise.** A pure sine voice (Organ, Character 0, Spread 0, the spring off) has nothing over 4 kHz,
+  so a high pass there shows what an event adds: its peak, in dB under the note's own peak. For a stepped knob (a CC
+  sweep, 1/127 every 5 ms), the excess over the same sweep made smooth (set every 16 frames).
+- **Aliasing.** Each patch is played at 48 kHz and again at 192 kHz, whose own aliasing lands far above the band.
+  What the 48 kHz spectrum holds in 20 Hz–20 kHz that the reference does not, more than 10 dB over the reference's
+  loudest bin within two bins either side, is aliasing: its share of the band's power, all of it or the part under
+  6 kHz.
+- **DC:** the mean of a held C3 against its RMS.
+
+What changed:
+
+- **Model and Play Mode** while the voice sounds: the oscillators fade out over 2 ms, switch at the next control tick
+  (at most 16 frames on) and fade back in, both fades S-shaped. Before, the model jumped mid-waveform. Chord notes
+  that come during the fade-out wait for the switch and start on Chord's slots, and latching key plates from Mono
+  switches the same way.
+- **F1's Mode** crosses from one output to the other over 3 ms, S-shaped. Before, it jumped from low pass to high
+  pass.
+- **F1 and F2 Cutoff** glide as the levels do (10 ms); the envelope, LFO, key tracking and pitch wheel still move them
+  at once. **Mixer Drive's** two gains (into the clip and after it) ramp a sample at a time.
+- **Noise** plays its register's mean over each sample, not its value at one point (its steps fall between samples),
+  less the mean of its 127-step sequence (64 highs and 63 lows).
+- **The top fade** (15–19 kHz), above.
+- **Triangle corners** (Drone's triangle, both of Reed's) are band-limited (two-point polyBLAMP) on oscillators over
+  1 kHz, fully from 2 kHz. Under 1 kHz they are as they were, which keeps Reed Chord to the bit.
+
+| Click (dB under the note) | 0.4.1 | 0.4.2 |
+|---|---|---|
+| Model Organ to Reed / Metal / Grain while held | −20.0 / −48.6 / −26.4 | −56.3 / −83.0 / −79.9 |
+| Play Mode Mono to Chord while held | −32.0 | −70.9 |
+| Play Mode Mono to Chord while held, a chord with it | −31.8 | −39.8 |
+| Key plates latched while a Mono note is held | −31.9 | −41.2 |
+| F1 Low to High pass | −4.0 | −73.1 |
+| F1 Cutoff 0.5 to 0.8 at once, Resonance 0.6 | −18.8 | −68.3 |
+| F1 Cutoff 1 to 0.3 at once | −45.5 | −59.5 |
+| Mixer Drive 0 to 1 at once | −22.5 | −52.2 |
+
+Reed's own highs read −48.9 dB in the same window: its switch adds nothing over them. With Drive at 1 from the
+start, the drive's own highs read about the same as after the jump. What the two chord rows keep is the new notes'
+own onsets (a note from silence at Attack 0 reads −34 dB).
+
+**The review.** An independent review of the first 0.4.2 build found four faults in these fixes, each confirmed in
+the code and now held by a test that fails on that build:
+
+- Latching key plates from Mono never switched the oscillators to Chord: the plates played on the Mono stack.
+- Settings sent with a note after the voice had ended were not in place for it: Model applied at once if it came
+  before the note and faded in if it came after, and F1 Mode, both cutoffs and Drive crossed or glided onto the note
+  in either order.
+- Chord notes that came during a Mono-to-Chord fade restarted slots the Mono stack was still playing: −25.4 dB on
+  both chord rows above, worse than 0.4.1.
+- The top fade stepped a slot's gain at each control tick: a slot coming into the band from over the top went from
+  0 to 0.56 in one sample.
+
+A fifth point, that a Noise slot over 15 kHz is faded though its register has stopped rising, is kept by choice
+(above).
+
+| Zipper: excess over a smooth sweep | 0.4.1 | 0.4.2 |
+|---|---|---|
+| F1 Cutoff 1 to 0.2, F2 Cutoff 1 to 0.2 | 22.1 dB | 1.6 dB |
+| Mixer Drive 0 to 1 | 22.3 dB | 0.0 dB |
+
+A resonant sweep (F1 Cutoff 0.2 to 0.8, Resonance 0.6) reads −29 dB stepped or smooth alike: its highs are the
+sound itself, not zipper. Resonance, the levels, Tune and Key Track keep an excess of 20–25 dB, at −84 dB or lower.
+
+| Aliasing (share of the band) | 0.4.1 | 0.4.2 |
+|---|---|---|
+| Noise, Spread 0, C3 / C5 / C7 | −13.0 / −4.5 / −1.2 dB | −26.1 / −12.7 / −8.4 dB |
+| Noise under 6 kHz, C3 / C5 / C7 | −18.6 / −10.7 / −8.2 dB | −40.3 / −33.7 / −30.1 dB |
+| Drone or Reed, Spread 1, Character 0, C3 / C5 / C7 | −27 / −22 / −18 dB | −59 / −58 / −58 dB |
+| Metal, Spread 1, Character 0.5, C3 / C5 / C7 | −69.5 / −9.8 / −1.2 dB | −76.8 / −72.2 / −22.8 dB |
+| Grain, Spread 1, Character 0, C3 / C5 / C7 | −66.3 / −47.0 / −40.0 dB | −75.3 / −70.4 / −70.4 dB |
+| Drone or Reed, Spread 0, Character 0, C7 | −62 dB | −85 dB |
+
+Noise's DC, against its RMS: −32 dB at Character 0 and −22 dB at 0.5 and 1 (the register's mean, the same in every
+slot and raised by the comb), now −53 to −58 dB like the other models.
+
+What is left:
+
+- **The folders alias at high Character.** Organ and Strings at Spread 1 and Character 0.5–1 run from −24 to −44 dB
+  at C3 to −3 to −6 dB at C7, as before. Under the folder the corner band-limiting helps on average, but not
+  everywhere: Drone at Character 100 % lost about 5 dB under 6 kHz (Spread 1 at C3: −20.6 to −16.0 dB), where the
+  folds' own aliasing rules.
+- **A pitch jump clicks:** Spread 0 to 1 at once −34.4 dB, Tune +12 at once −44.9 dB; a turned knob does not (Spread
+  0 to 0.15 in CC steps: −126 dB). Attack 0 from silence reads −34 dB, by design.
+- **The runaway's DC:** at Spring Mix 0.5 and Decay 1.0 the self-sustaining return sits 31 dB under its RMS (the
+  return limiter is asymmetric after the loop's DC blocker). Changing it moves every spring and Reed Chord's with it.
 
 ## Previews
 
@@ -339,7 +441,9 @@ self-oscillating filter's tone, kicks), and 0.3.0's six: Folded Strings, Drone F
 presets on a song's clock (Chip Sequence, Metal Steps), and a sequence moving a Drone latch. 01–07 are 0.2.0's takes,
 the same to within 0.1 dB of level and 16-bit rounding. 0.1.0's four are kept in `0.1.0/` beside them. Its README
 lists what each plays. They are rendered by `make render` (`tests/render.cpp`) and have not been listened to by the
-agent that made them. They are still 0.4.1's: rendered again on 2026-12-15, each is the same to within 16-bit rounding.
+agent that made them. They are 0.4.2's, rendered on 2026-12-15 at the same gains: only Drone Fifths changed (57 dB
+under the file, its triangle corners); Folded Stack and Folded Strings moved by 2–3 LSB of rounding, and the rest by
+at most 1 LSB. Rendered again after the review's fixes, the previews and the level checks came out the same.
 
 The matching hides the levels, so `make render-ear` writes four level checks (`Level checks/` beside the previews),
 each at one gain for the whole file:
@@ -348,6 +452,9 @@ each at one gain for the whole file:
 - each model in Mono and then in Chord, at Init;
 - each model with Character moving from 0 to 1;
 - a runaway Return with three springs.
+
+In 0.4.2 only the Noise parts of the second and third changed (Noise averaged over each sample, 0.4–1.0 dB quieter);
+0.4.1's two files are kept in `Level checks/0.4.1/`.
 
 `Listening guide.md` beside them has their cue sheets, what each preview is for, and the questions left to the ear.
 
@@ -360,26 +467,33 @@ Organ patch played by the sequencer on the song's clock in 32nd notes, swung, ev
 
 | Mode | Instructions a block | Share at 1 IPC |
 |---|---|---|
-| hot Organ, Mono / Chord | 121,215 / 133,969 | 2.5 % / 2.8 % |
-| hot Strings, Mono / Chord | 111,101 / 123,312 | 2.3 % / 2.6 % |
-| hot Drone, Mono / Chord | 109,741 / 122,997 | 2.3 % / 2.6 % |
-| hot Reed, Mono / Chord | 124,475 / 139,677 | 2.6 % / 2.9 % |
-| hot Metal, Mono / Chord | 104,166 / 118,624 | 2.2 % / 2.5 % |
-| hot Chiptune, Mono / Chord | 98,536 / 108,631 | 2.1 % / 2.3 % |
-| hot Grain, Mono / Chord | 104,025 / 117,682 | 2.2 % / 2.5 % |
-| hot Noise, Mono / Chord | **241,991** / 134,908 | **5.0 %** / 2.8 % |
-| hot sequence | 126,700 | 2.6 % |
-| feedback: the hot modes with both resonances and Spring Return at 100 % (0.3.0's figures) | 101,329–**244,493** | 2.1–**5.1 %** |
-| typical (an Organ line at Init) | 120,670 | 2.5 % |
-| stopped | 8,466 | 0.2 % |
+| hot Organ, Mono / Chord | 124,126 / 137,576 | 2.6 % / 2.9 % |
+| hot Strings, Mono / Chord | 114,075 / 126,727 | 2.4 % / 2.6 % |
+| hot Drone, Mono / Chord | 122,161 / 129,740 | 2.5 % / 2.7 % |
+| hot Reed, Mono / Chord | 145,215 / 146,100 | 3.0 % / 3.0 % |
+| hot Metal, Mono / Chord | 104,525 / 122,232 | 2.2 % / 2.5 % |
+| hot Chiptune, Mono / Chord | 98,231 / 112,069 | 2.0 % / 2.3 % |
+| hot Grain, Mono / Chord | 104,365 / 121,344 | 2.2 % / 2.5 % |
+| hot Noise, Mono / Chord | 96,814 / 123,917 | 2.0 % / 2.6 % |
+| hot sequence | 129,678 | 2.7 % |
+| feedback: the hot modes with both resonances and Spring Return at 100 % | 101,931 (Noise, Mono)–**150,714** (Reed, Chord) | 2.1–**3.1 %** |
+| typical (an Organ line at Init) | 123,410 | 2.6 % |
+| stopped | 9,204 | 0.2 % |
 
 The pages add about 2,150 instructions to every block in every mode (0.4.0): the output's peak for the meter and
 what the page shows, published from the audio side whether a page is open or not. Without that, against 0.2.0 the
 hot modes cost 1–5 % less (Reed in Mono 1 % more), typical 2.5 % less and stopped 4 % more (the sequencer's checks). Each oscillator loop is now compiled once a model, so a slot's samples no longer pass the choice
 of model each time: before that change, with eight models in the choice, hot Organ in Mono measured 129,473 (6 % over
-0.2.0). The new models cost no more than Phase 1's. Hot Noise in Mono stays the dearest: at full Spread the interval puts the
-upper oscillators 4–7 octaves over the root, where Noise's register runs at its cap. Past 80 % Resonance each filter
-takes a divide a sample.
+0.2.0). The new models cost no more than Phase 1's. Past 80 % Resonance each filter takes a divide a sample.
+
+0.4.2 against 0.4.1: Noise reads its register's running sum from a table, two lookups a sample however many steps it
+takes, so hot Noise in Mono, the dearest until then (at full Spread the upper oscillators run 4–7 octaves over the
+root, where the register runs at its cap), costs 60 % less, and in Chord 8 % less. The band-limited corners cost
+Reed 17 % more in Mono and 5 % in Chord (two triangles a slot), Drone 11 % and 5.5 %. Organ, Strings, the other Chord
+modes, the sequence and typical cost 2.3–3.2 % more (the glides, the switch checks and the top fade's ramp), Metal,
+Chiptune and Grain in Mono are within 0.3 % of 0.4.1, stopped costs 740 instructions more. Hot Reed with feedback is
+now the dearest. Of that, the review's fixes cost 0.4–1.1 % (Noise 2.2–2.7 %): the top fade's ramp runs a sample at
+a time on a slot in the band whose pitch moves, and which slots sit out is decided at each tick.
 
 **SP-16** (`tools/bench-sp16.sh`: guest instructions under qemu-arm as a Cortex-A9, 44.1 kHz, 64-frame callbacks;
 a callback is about 1.445 M cycles of the 996 MHz A9). Guest instructions are not cycles: soft-float libm, cache
@@ -387,22 +501,24 @@ misses and stalls are not counted, so the share at one instruction a cycle is a 
 
 | Mode | Average a callback | Largest | Share (average / largest) |
 |---|---|---|---|
-| hot Organ, Mono / Chord | 83,553 / 88,828 | 88,859 / 94,637 | 5.8 / 6.1 %, 6.1 / 6.5 % |
-| hot Strings, Mono / Chord | 72,882 / 77,891 | 78,548 / 83,618 | 5.0 / 5.4 %, 5.4 / 5.8 % |
-| hot Drone, Mono / Chord | 72,899 / 78,740 | 78,380 / 84,714 | 5.0 / 5.4 %, 5.4 / 5.9 % |
-| hot Reed, Mono / Chord | 80,058 / 87,394 | 84,948 / 92,426 | 5.5 / 6.0 %, 5.9 / 6.4 % |
-| hot Metal, Mono / Chord | 66,474 / 73,643 | 71,299 / 78,874 | 4.6 / 5.1 %, 4.9 / 5.5 % |
-| hot Chiptune, Mono / Chord | 64,748 / 69,093 | 71,171 / 74,932 | 4.5 / 4.8 %, 4.9 / 5.2 % |
-| hot Grain, Mono / Chord | 66,649 / 73,536 | 71,329 / 79,197 | 4.6 / 5.1 %, 4.9 / 5.5 % |
-| hot Noise, Mono / Chord | 134,421 / 79,661 | **163,740** / 86,475 | 9.3 / 5.5 %, **11.3** / 6.0 % |
-| hot sequence | 87,584 | 92,463 | 6.1 %, 6.4 % |
-| feedback (0.3.0's figures): Organ Chord, Reed Chord, Noise Mono, Grain Chord | 90,385 / 89,027 / 136,030 / 75,504 | 95,629 / 93,973 / **165,718** / 80,863 | 6.3 / 6.2 / 9.4 / 5.2 %, 6.6 / 6.5 / **11.5** / 5.6 % |
-| typical | 83,258 | 88,129 | 5.8 %, 6.1 % |
-| stopped | 5,371 | 5,401 | 0.4 % |
+| hot Organ, Mono / Chord | 85,930 / 91,320 | 91,382 / 97,443 | 5.9 / 6.3 %, 6.3 / 6.7 % |
+| hot Strings, Mono / Chord | 74,747 / 79,839 | 80,752 / 85,729 | 5.2 / 5.5 %, 5.6 / 5.9 % |
+| hot Drone, Mono / Chord | 80,802 / 83,535 | 90,301 / 89,888 | 5.6 / 5.8 %, 6.2 / 6.2 % |
+| hot Reed, Mono / Chord | 94,418 / 93,094 | 105,367 / 98,616 | 6.5 / 6.4 %, 7.3 / 6.8 % |
+| hot Metal, Mono / Chord | 66,631 / 75,590 | 74,049 / 81,128 | 4.6 / 5.2 %, 5.1 / 5.6 % |
+| hot Chiptune, Mono / Chord | 64,649 / 71,045 | 71,941 / 76,997 | 4.5 / 4.9 %, 5.0 / 5.3 % |
+| hot Grain, Mono / Chord | 66,762 / 75,423 | 74,306 / 81,199 | 4.6 / 5.2 %, 5.1 / 5.6 % |
+| hot Noise, Mono / Chord | 58,985 / 72,262 | 66,697 / 78,847 | 4.1 / 5.0 %, 4.6 / 5.5 % |
+| hot sequence | 90,080 | 95,339 | 6.2 %, 6.6 % |
+| feedback: the sixteen hot modes | 62,347 (Noise, Mono)–97,620 (Reed, Mono) | 68,900–**108,440** (Reed, Mono) | 4.3–6.8 %, 4.8–**7.5 %** |
+| typical | 85,486 | 90,689 | 5.9 %, 6.3 % |
+| stopped | 5,679 | 5,709 | 0.4 % |
 
 On the SP-16 the pages add about 1,480 guest instructions to every callback (0.4.0). Without that, the hot modes are
-2–10 % under 0.2.0 (Reed the most) and typical 5 %, for the same reason; stopped is 3 % over. The first callback, where a patch's values all arrive at once, is counted apart: 85k–184k in the playing
-modes (12.7 % at most).
+2–10 % under 0.2.0 (Reed the most) and typical 5 %, for the same reason; stopped is 3 % over. The first callback, where a patch's values all arrive at once, is counted apart: 89k (typical) to 172k (hot Reed
+in Chord with feedback), 11.9 % at most. 0.4.2 against 0.4.1, as on the MPC: hot Noise 56 % less in Mono and 9 % less in
+Chord, Reed 18 % more in Mono and 6.5 % in Chord, Drone 11 % and 6 %, the rest within 3 %, stopped 6 % more (310
+guest instructions). The review's fixes account for 0.2–1.1 % of it.
 
 **The pages.** A frame of each page's paint, as its host paints it. MPC (`tools/bench.sh`, callgrind, a frame every
 40 ms; 72 M cycles of one A55 core between frames):
@@ -449,6 +565,14 @@ devices, only while playing or for 4 seconds after an input: the pages above dra
   the grid, the preview and its hand-over, Audition, Drone under steps, Copy/Paste/Undo, the three random LFO shapes,
   and the second review's cases (a key plate in Sequence, Seq Sync to Host between transport calls, the own clock's
   place at any block size, the preview outside Sequence, Reset then Play, clocks passed at once, Clock Div mid-run).
+  0.4.2's switches: a Model change while idle takes effect at once, a note from rest starts in the new Model and F1
+  Mode, a change in the release tail or while held fades through and is done 7 ms on (Play Mode too), F1's crossover
+  ends within 4 ms, reset and settle finish both; Noise's table against its register from every state. The review's
+  cases: key plates latched from Mono play as from Chord and fade through to Chord's slots; Model, F1 Mode, both
+  cutoffs and Drive sent with a note after the voice ended are in place for it in either order; a slot coming into
+  the band from over the top ramps in.
+- `tests/quality.cpp` (0.4.2): `make quality` prints the clicks, the zipper sweeps, the DC and the aliasing table
+  ("Sound quality"), `quality alias Organ Reed` only those models. `make test` runs `quality check`, its 21 limits.
 - `tests/host.cpp`: the built plug-in loaded from its file and played as hdslaveOS plays it: parameters and their
   texts (Spread's "st" and "%"), no hardware names, state and presets, block sizes 1/37/64/128/4096 alike, same-frame
   notes and on-on-off, the host's silence storm, loads taken whole or not at all, settings sent with a note, the
@@ -471,7 +595,15 @@ devices, only while playing or for 4 seconds after an input: the pages above dra
   parameters, block twins and 44.1/96 kHz twins) and changed 25, all of them by the new models: the eight
   `model-<new model>` scenarios, which played Organ's sound before, and 17 random ones whose drawn Model is one of the
   four (a build in which those four still play Organ, with their trims at 1, changes none of the 64). Reed Chord's
-  hashes did not move.
+  hashes did not move. The first 0.4.2 build changed 46, each traced to its fix by a build with only that fix in: the Noise mean 9
+  (the Noise scenarios and six random ones), the triangle corners 9 (Drone Fifths, Drone and Reed in Mono, six random
+  ones), the top fade 11 (six models in Mono at the top of their Spread, five random ones), the cutoff glide 36
+  (self-oscillation's cutoff jump and the random ones, with their block twins), the Model and Play Mode fades 31 (the
+  random ones, which change both mid-note); the Drive ramp and F1's crossover none. A build with every fix off
+  matches all 107 of 0.4.1's hashes. Ten presets (all but Noise Comb and Drone Fifths) and the five sequencer
+  scenarios did not move. The review's fixes moved 24 of the same 46 again, all by the top fade's ramp (26 with the
+  ramp alone; with the snap, two of them start in place as before); the other three fixes move none, and a build with
+  all four off matches every hash of the first 0.4.2 build. Against 0.4.1 the same 46 have moved.
 
 `./build.sh sanitize` runs them under AddressSanitizer and UBSan. `make sp16 sp16-test` in `sp16-toolchain:gcc11-egl`
 builds the ARMv7-A object (`build/Echelon-sp16.clap`, glibc 2.13 symbols) and runs the host tests on it under
@@ -485,6 +617,13 @@ jitter taken as jumps, no keep-awake, the preview not handed over, a gate the wh
 Quantize ties down, a host echo ending Undo, Audition moving the playhead, Stop keeping the gate, a regrid skipping
 the due step, Reset ignored, Free ignoring Seq Rate, the step gate not held). Each test for the second review's
 findings failed on the build before its fix, and the Clock Div one fails when the regrid keeps the old grid's count.
+0.4.2's: a switch that reset leaves running, a Model change while idle that waits for a tick, and a from-rest rule
+that counts only an idle voice each fail one switches check; a Noise table 32 steps long (one short of a rounded-up
+sample) fails the table's; 0.4.1's engine fails all 21 quality limits. The review's fixes, each taken out alone: key
+plates that do not switch fail two switches checks, no snap after the voice ends fails five, chord notes that restart
+the Mono stack's slots fail the two new click limits, and a top gain that jumps fails the ramp's check. The first try
+at the ramp, a slot left out once its gain reached 0 mid-segment, failed the block-size check (where the host's
+blocks split decided how far its phase ran on).
 
 ## Install
 
