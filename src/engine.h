@@ -125,6 +125,33 @@ constexpr float loopSeed = 1.0e-5f; // the push a loop set to run away gets when
 constexpr float resonanceSatStart = 0.8f, resonanceDampingDrop = 0.32f, resonanceSatTop = 7.0f;
 constexpr float resonanceBoundFloor = 0.02f; // the return's bound counts any lower damping as Phase 1's top (a Q of 50)
 constexpr float limiterKnee = 0.8f;
+// Filter Style (0.4.8): Digital is the linear filter; Analog and Hot saturate each filter's band pass into its low
+// pass (Svf::runAnalog), with the knee at 1 / styleKnee. Filter Drive raises the level into the filters' saturation by
+// up to filterDriveTop (12 dB), with the level taken back after them: the knee and Resonance's own saturation (L2) as
+// if the input were that much louder, so it costs nothing a sample. The saturation fades out between 80 % and 90 % of
+// Resonance, where the filter's own tone takes over: from 90 % on, every style holds L2's tone (taken on to the top,
+// Hot flattened it by 28 cents at 90 %). The knee is held under a
+// ceiling that falls as the cutoff rises: the base rate carries less saturation the higher the band pass it works on.
+// Measured against the same notes at 192 kHz (Organ, Strings and Chiptune, Spread and Character 50 %, at C3, C5 and
+// C7, Resonance 10 % and 60 %: aliasing no worse than the linear filter's, or than -60 dB), the largest knee every
+// half octave from kneeCeilingFrom (453 Hz), kneeCeiling: 16 (all of Hot's Drive) there and under, 12 at 640 Hz, 8 at
+// 905 Hz, 4 at 1.3 kHz, Analog's 2 from 1.8 to 3.6 kHz, then half as much each half octave, in a straight line
+// between, and nothing from 16 kHz (kneeTopOctaves). On that grid at 19 cutoffs from 159 Hz to 14 kHz, five settings
+// (1,710 measures), 24 read over that by more than 1 dB. Eighteen, C3 at Resonance 60 % with the cutoff at 1.1-1.5 kHz
+// and the knee over Analog's (2-16 dB over): looked at bin by bin at 1.1 and 1.5 kHz, no foldover, but partials the
+// saturation makes between Spread's detuned slots, in the 192 kHz render as well, about 10 dB louder at 48 kHz. The
+// other six, at C5: Chiptune at 159 Hz under all of Hot's Drive (-46.5 dB against -49.1), Organ at 6.1 kHz in every
+// style (-57.9 against -59.9). Sixty more read 0.1-1 dB over.
+constexpr float styleKnee[3] = { 0.0f, 2.0f, 4.0f };
+constexpr float kneeResFade = 2.0f; // the knee falls to nothing over half of Resonance's saturating range
+constexpr double filterDriveTop = 4.0;
+constexpr float kneeCeilingFrom = 4.5f; // octaves over cutoffLowHz
+constexpr float kneeCeiling[] = { 16.0f, 12.0f, 8.0f, 4.0f, 2.0f, 2.0f, 2.0f, 1.0f, 0.5f, 0.25f, 0.125f };
+const float kneeTopOctaves = std::log2 (16000.0f / cutoffLowHz);
+// Reso Comp (0.4.8): a low shelf after the filters, an octave under the lower low-pass cutoff, lifting what lies under
+// the resonance by part of the louder filter's peak (up to resoCompTopDb at full Resonance), with the whole taken down
+// by half of it: the low end comes up by half, the peak goes down by half, and the level stays about where it was.
+constexpr double resoCompShare = 0.5, resoCompTopDb = 12.0;
 // The sequencer's clock, as Anvil's: a clock less than clockSlack frames away is due now (CLAP gives the song's place in
 // steps of 2^-31 beats, so a clock on a block's first frame could otherwise come a frame late, by how the host's
 // rounding fell). A place moved by less than a 64th note (jumpBeats, in quarters: hdslaveOS's own jump tolerance) is
@@ -217,6 +244,8 @@ public:
             const float t = smoothTarget (i);
             smooth[i] = { t, t, 0.0f };
         }
+        compDrySmooth = { compDry, compDry, 0.0f }, compLowSmooth = { compLow, compLow, 0.0f };
+        compWorking = compLow != 0.0f;
         f1CutoffNow = knob[ParamId::f1Cutoff], f2CutoffNow = knob[ParamId::f2Cutoff];
         tuneNow = knob[ParamId::tune], spreadNow = knob[ParamId::spread];
         f1Blending = false, f1Blend = f1HighPass ? 1.0f : 0.0f;
@@ -264,6 +293,7 @@ public:
         clearTank();
         f1.clear();
         f2.clear();
+        compState = 0.0f;
         f1Blending = false, f1Blend = f1HighPass ? 1.0f : 0.0f;
         f1CutoffNow = knob[ParamId::f1Cutoff], f2CutoffNow = knob[ParamId::f2Cutoff];
         tuneNow = knob[ParamId::tune], spreadNow = knob[ParamId::spread];
@@ -534,13 +564,14 @@ public:
     bool oscillatorsSwitching() const { return switching != Switch::none; } // a Model or Play Mode change fading through
     bool filterCrossing() const { return f1Blending; }                      // F1's Mode crossing over
     bool oscillatorsInChord() const { return chordBuilt; }                  // the oscillators play Chord's slots
-    bool controlsGliding() const                                            // a cutoff, Tune, Spread or Mixer Drive on its way
+    bool controlsGliding() const                     // a cutoff, Tune, Spread, Mixer Drive or Reso Comp on its way
     {
         return f1CutoffNow != knob[ParamId::f1Cutoff] || f2CutoffNow != knob[ParamId::f2Cutoff] || tuneNow != knob[ParamId::tune]
                || spreadNow != knob[ParamId::spread] || smooth[smoothDrive].start != driveGain
-               || smooth[smoothDrivePost].start != drivePost;
+               || smooth[smoothDrivePost].start != drivePost || compDrySmooth.start != compDry || compLowSmooth.start != compLow;
     }
     float slotTopGain (int s) const { return topNow[s]; }                   // the top fade's gain on a slot, now
+    bool resoCompWorking() const { return compWorking; }                   // Reso Comp's shelf runs (0.4.8)
     bool voiceEnded() const { return voiceIdle(); }                         // nothing sounds but the spring
     uint32_t latchedPlates() const
     {
@@ -739,6 +770,13 @@ private:
     float f1CutoffNow = 1.0f, f2CutoffNow = 1.0f; // the cutoff knobs, gliding
     float tuneNow = 0.0f, spreadNow = 0.0f, pitchKnobCoef = 1.0f; // Tune and Spread, gliding
     float driveGain = 1.0f, drivePost = mixHeadroom;
+    float kneeRes[2] {};       // Filter Style's knee in F1 and F2, with Filter Drive and over Resonance, before the cutoff
+    double compGain = 1.0;     // Reso Comp: the low end's gain, sqrt of the shelf's lift
+    float compDry = 1.0f, compLow = 0.0f; // its targets: the whole's gain, and the shelf's on top of it
+    float compCoef = 0.0f, compState = 0.0f; // the shelf's one-pole low pass
+    Smoothed compDrySmooth { 1.0f, 1.0f, 0.0f }, compLowSmooth; // its gains gliding, as smooth[] (only while it works)
+    bool kneeWorking = false; // a knee in either filter (Filter Style, before the cutoff's ceiling)
+    bool compWorking = false; // Reso Comp lifting, or its gains on their way back to rest
     float returnSample = 0.0f, returnGainTarget = 0.0f;
     bool returnRuns = false, loopSeedDue = false, loopSeeded = false, returnLimits = false;
     float returnKneeNow = returnKnee, returnSpanNow = returnCeiling - returnKnee, returnSpanInv = 1.0f / (returnCeiling - returnKnee);
@@ -850,8 +888,10 @@ private:
             if (! f1Blending)
                 f1Blend = highPass ? 1.0f : 0.0f;
         }
-        resonanceOf (knob[ParamId::f1Resonance], f1);
-        resonanceOf (knob[ParamId::f2Resonance], f2);
+        // Filter Style and Filter Drive (Digital at no drive: the filters of 0.4.7, to the bit).
+        const double drive2 = filterStyleControls();
+        resonanceOf (knob[ParamId::f1Resonance], drive2, f1);
+        resonanceOf (knob[ParamId::f2Resonance], drive2, f2);
         // The spring: the loop falls 60 dB in Spring Decay; damping by Spring Tone.
         const double t60 = timeOf (springDecayRange, knob[ParamId::springDecay]);
         tankGain = (float) std::pow (10.0, -3.0 * (double) tankLength / (t60 * rate));
@@ -868,9 +908,12 @@ private:
         const double tankPeak = 1.0 / (1.0 - 1.0025 * (double) tankGain);
         const double drive = std::sqrt ((double) driveGain);
         const double peak1 = svfPeak (std::max (f1.k, resonanceBoundFloor)), peak2 = svfPeak (std::max (f2.k, resonanceBoundFloor));
-        const double loop = drive * peak1 * peak2 * springIn * tankPeak; // in Phase 1's order: the same gain to the bit up to returnOverStart
+        // Reso Comp: the shelf lifts the low end by compGain at most and takes the rest down by it, so the bound counts
+        // its lift (Filter Style's saturation only lowers the filters' gain: the bound holds).
+        resoCompControls (std::max (peak1, peak2));
+        const double loop = drive * peak1 * peak2 * compGain * springIn * tankPeak; // in Phase 1's order: the same gain to the bit up to returnOverStart
         const double tankMean = 1.0 / std::sqrt (1.0 - 1.0025 * 1.0025 * (double) tankGain * (double) tankGain);
-        const double flat = drive * springIn * tankMean;
+        const double flat = drive * compGain * springIn * tankMean;
         const float r = knob[ParamId::springReturn];
         double gain = (double) r * springLoopMargin / loop;
         returnLimits = r > returnOverStart;
@@ -879,7 +922,8 @@ private:
             const double s = ((double) r - returnOverStart) / (1.0 - returnOverStart);
             gain += ((springLoopMargin + returnOverTop) / flat - gain) * s * s;
             // The limit is set for the far side of the drive and the filters: divided by the most they can amplify,
-            // so a loop running away at a resonant peak holds at the VCA no louder than one in their passband.
+            // so a loop running away at a resonant peak holds at the VCA no louder than one in their passband. Not by
+            // Reso Comp's lift: it lifts an octave under the peak a loop runs away at, and the level stays its own.
             const double scale = 1.0 / (drive * peak1 * peak2);
             returnKneeNow = (float) (returnKnee * scale);
             returnSpanNow = (float) ((returnCeiling - returnKnee) * scale);
@@ -889,13 +933,62 @@ private:
         returnRuns = gain * loop > 1.0; // the loop can pass unity at its worst frequency
         loopSeeded = false;
     }
+    // Filter Style's controls: each filter's knee (Filter Drive's gain on the style's, faded out over the top fifth of
+    // Resonance), and Filter Drive's gain squared, for Resonance's saturation. Out of line, as Svf::runAnalog (dsp.h):
+    // inlined, this TU's new code moved what else GCC inlined.
+    __attribute__ ((noinline)) double filterStyleControls()
+    {
+        const double filterDrive = std::pow (filterDriveTop, (double) knob[ParamId::filterDrive]);
+        const float knee = styleKnee[std::clamp ((int) knob[ParamId::filterStyle], 0, 2)] * (float) filterDrive;
+        for (int which = 0; which < 2; ++which)
+        {
+            const float r = knob[which == 0 ? ParamId::f1Resonance : ParamId::f2Resonance];
+            const float s = r > resonanceSatStart ? (r - resonanceSatStart) / (1.0f - resonanceSatStart) : 0.0f;
+            kneeRes[which] = knee * std::max (0.0f, 1.0f - kneeResFade * s);
+        }
+        kneeWorking = kneeRes[0] > 0.0f || kneeRes[1] > 0.0f;
+        if (! kneeWorking) // the tick leaves them
+            f1.knee = f2.knee = 0.0f;
+        return filterDrive * filterDrive;
+    }
+    // Reso Comp's two gains, a tick's glide as smooth[]'s (glideTo's, written out). Out of line, and calling nothing,
+    // as Svf::runAnalog (dsp.h).
+    ECHELON_APART void glideComp (bool fromRest)
+    {
+        for (int i = 0; i < 2; ++i)
+        {
+            Smoothed& s = i == 0 ? compDrySmooth : compLowSmooth;
+            const float target = i == 0 ? compDry : compLow;
+            if (fromRest)
+            {
+                s = { target, target, 0.0f };
+                continue;
+            }
+            s.start = s.next;
+            const float next = s.start + (target - s.start) * smoothCoef;
+            s.next = std::fabs (target - next) < 1.0e-6f ? target : next;
+            s.step = (s.next - s.start) * (1.0f / (float) tickFrames);
+        }
+        compWorking = compLow != 0.0f || compLowSmooth.start != 0.0f || compLowSmooth.next != 0.0f || compDrySmooth.start != 1.0f
+                      || compDrySmooth.next != 1.0f;
+    }
+    // Reso Comp's gains from the louder filter's peak. Out of line, as above.
+    ECHELON_APART void resoCompControls (double peak)
+    {
+        const double liftDb = (double) knob[ParamId::resoComp] * std::min (resoCompShare * 20.0 * std::log10 (peak), resoCompTopDb);
+        compGain = std::pow (10.0, liftDb / 40.0);
+        compDry = (float) (1.0 / compGain), compLow = (float) (compGain - 1.0 / compGain);
+        if (compLow != 0.0f)
+            compWorking = true; // until glideComp finds its gains back at rest
+    }
     // Resonance: damping 2 (none) to 0.02 (a Q of 50), exponential over the knob, as in Phase 1 up to
     // resonanceSatStart. Past it the saturation rises and the damping drops on, both with the square of the way there.
-    static void resonanceOf (float r, dsp::Svf& f)
+    // Filter Drive's gain squared scales the saturation, as an input that much louder would (its level taken back after).
+    static void resonanceOf (float r, double drive2, dsp::Svf& f)
     {
         const double s = r > resonanceSatStart ? ((double) r - resonanceSatStart) / (1.0 - resonanceSatStart) : 0.0;
         f.k = (float) (2.0 * std::exp (-std::log (100.0) * r) - resonanceDampingDrop * s * s);
-        f.sat = (float) (resonanceSatTop * s * s);
+        f.sat = (float) (resonanceSatTop * s * s * drive2);
     }
 
     // The highest gain a 12 dB state-variable filter with this damping gives, low or high pass (a little over, never
@@ -1764,6 +1857,8 @@ private:
             s.next = glideTo (s.start, smoothTarget (i), smoothCoef, 1.0e-6f);
             s.step = (s.next - s.start) * (1.0f / (float) tickFrames);
         }
+        if (compWorking)
+            glideComp (fromRest);
         glideCutoffs (fromRest);
         // Resting, nothing can sound before an event wakes it, and every event that can sets controlDue: the
         // coefficients (applyControl keeps no state) wait for it.
@@ -1870,6 +1965,13 @@ private:
         f1Shown = o1;
         f1.set (dsp::prewarp (cutoffFrom (o1), rate), f1.k);
         f2.set (dsp::prewarp (cutoffFrom (o2), rate), f2.k);
+        if (kneeWorking)
+        {
+            f1.knee = kneeRes[0] > 0.0f ? kneeAt (kneeRes[0], o1) : 0.0f;
+            f2.knee = kneeRes[1] > 0.0f ? kneeAt (kneeRes[1], o2) : 0.0f;
+        }
+        if (compWorking) // Reso Comp's shelf: an octave under the lower low pass
+            compCoef = shelfCoef (f1HighPass ? f2.g : std::min (f1.g, f2.g));
         f1.seed();
         f2.seed();
         springWidthNow = knob[ParamId::springWidth];
@@ -1888,6 +1990,24 @@ private:
         }
         topQuiet = quiet;
     }
+    // Filter Style's knee at a cutoff (in octaves over cutoffLowHz): held under its ceiling, and gone by 16 kHz.
+    // Out of line (ECHELON_APART, dsp.h).
+    ECHELON_APART static float kneeAt (float knee, float octaves)
+    {
+        constexpr int last = (int) (sizeof (kneeCeiling) / sizeof (kneeCeiling[0])) - 1;
+        const float at = std::clamp ((octaves - kneeCeilingFrom) * 2.0f, 0.0f, (float) last);
+        const int i = std::min ((int) at, last - 1);
+        const float ceiling = kneeCeiling[i] + (at - (float) i) * (kneeCeiling[i + 1] - kneeCeiling[i]);
+        return std::min (knee, ceiling) * std::clamp ((kneeTopOctaves - octaves) * 0.5f, 0.0f, 1.0f);
+    }
+    // Reso Comp's one-pole coefficient an octave under a filter's cutoff, from the filter's g = tan (pi f / rate): the
+    // tangent of half the angle. Out of line, as kneeAt.
+    ECHELON_APART static float shelfCoef (float g)
+    {
+        const float t = g / (1.0f + std::sqrt (1.0f + g * g));
+        return t / (1.0f + t);
+    }
+    // Reso Comp has something to do: lifting, or on its way to or from it.
     float cutoffFrom (float octaves) const
     {
         const float hz = cutoffLowHz * dsp::exp2 (octaves);
@@ -3230,6 +3350,43 @@ private:
         return thump + (transient - thump) * knob[ParamId::percTone];
     }
 
+    // A sample through F1 and F2 with Filter Style's knee, then Reso Comp's shelf on F2's low pass: renderSegment's
+    // filters while either works (k: the sample's place in the tick). Out of line, and calling only Svf::runAnalog
+    // (ECHELON_APART, dsp.h), so that at Digital with Reso Comp off the segment's loop compiles as in 0.4.7 and costs
+    // as much. A filter whose knee is 0 here (Digital, or 90 % Resonance and over, with Reso Comp on) runs as
+    // runAnalog: run's or runSaturating's filter, worked out with one divide (the same to rounding).
+    ECHELON_APART float styledFilters (float x, float k, bool comp)
+    {
+        float low, high;
+        if (f1.sat > 0.0f)
+            f1.runAnalog<true> (x, low, high);
+        else
+            f1.runAnalog<false> (x, low, high);
+        float into2;
+        if (f1Blending) // F1's Mode crossing over, as in renderSegment
+        {
+            f1Blend += f1BlendStep;
+            if (f1Blend >= 1.0f || f1Blend <= 0.0f)
+                f1Blend = f1HighPass ? 1.0f : 0.0f, f1Blending = false;
+            const float u = f1Blend;
+            into2 = low + (high - low) * (u * u * (3.0f - 2.0f * u));
+        }
+        else
+            into2 = f1HighPass ? high : low;
+        if (f2.sat > 0.0f)
+            f2.runAnalog<true> (into2, low, high);
+        else
+            f2.runAnalog<false> (into2, low, high);
+        if (comp) // Reso Comp
+        {
+            const float v = (low - compState) * compCoef;
+            const float under = v + compState;
+            compState = under + v;
+            low = (compDrySmooth.start + compDrySmooth.step * k) * low + (compLowSmooth.start + compLowSmooth.step * k) * under;
+        }
+        return low;
+    }
+
     void renderSegment (float* left, float* right, uint32_t n, uint32_t intoTick)
     {
         const bool idle = voiceIdle();
@@ -3252,6 +3409,10 @@ private:
             renderOscillators (osc, n);
         const Smoothed sOsc = smooth[smoothOsc], sPerc = smooth[smoothPerc], sDry = smooth[smoothDry], sWet = smooth[smoothWet],
                        sOut = smooth[smoothOut], sRet = smooth[smoothReturn], sDrive = smooth[smoothDrive], sPost = smooth[smoothDrivePost];
+        const bool comp = compWorking;
+        if (! comp)
+            compState = 0.0f;
+        const bool styled = comp || f1.knee > 0.0f || f2.knee > 0.0f; // Filter Style or Reso Comp at work
         float peak = tickPeak;
         const bool saturate1 = f1.sat > 0.0f, saturate2 = f2.sat > 0.0f;
         const bool envOpensVca = ! droneMode(); // in Drone the hold alone opens it for the oscillators (L3)
@@ -3288,26 +3449,32 @@ private:
             // Mixer drive, then F1 into F2, then the VCA.
             const float drive = sDrive.start + sDrive.step * k, post = sPost.start + sPost.step * k;
             x = post * dsp::softClip (drive * x * (1.0f / mixHeadroom));
-            float low, high;
-            if (saturate1)
-                f1.runSaturating (x, low, high);
+            float low;
+            if (__builtin_expect (styled, false)) // the filters of 0.4.7 by default
+                low = styledFilters (x, k, comp);
             else
-                f1.run (x, low, high);
-            float into2;
-            if (f1Blending) // F1's Mode crossing over
             {
-                f1Blend += f1BlendStep;
-                if (f1Blend >= 1.0f || f1Blend <= 0.0f)
-                    f1Blend = f1HighPass ? 1.0f : 0.0f, f1Blending = false;
-                const float u = f1Blend; // S-shaped, as the oscillators' switch
-                into2 = low + (high - low) * (u * u * (3.0f - 2.0f * u));
+                float high;
+                if (saturate1)
+                    f1.runSaturating (x, low, high);
+                else
+                    f1.run (x, low, high);
+                float into2;
+                if (f1Blending) // F1's Mode crossing over
+                {
+                    f1Blend += f1BlendStep;
+                    if (f1Blend >= 1.0f || f1Blend <= 0.0f)
+                        f1Blend = f1HighPass ? 1.0f : 0.0f, f1Blending = false;
+                    const float u = f1Blend; // S-shaped, as the oscillators' switch
+                    into2 = low + (high - low) * (u * u * (3.0f - 2.0f * u));
+                }
+                else
+                    into2 = f1HighPass ? high : low;
+                if (saturate2)
+                    f2.runSaturating (into2, low, high);
+                else
+                    f2.run (into2, low, high);
             }
-            else
-                into2 = f1HighPass ? high : low;
-            if (saturate2)
-                f2.runSaturating (into2, low, high);
-            else
-                f2.run (into2, low, high);
             const float dry = low * vca;
             // The spring: the dry signal in, a dispersive loop, two taps out; their mean returns to the mixer.
             float in = dry * springIn;

@@ -82,7 +82,7 @@ namespace sections
 using namespace ParamId;
 inline constexpr uint32_t voiceRows[] = { playMode, model, tune, spread, character, glide };
 inline constexpr uint32_t mixRows[] = { oscLevel, percLevel, mixerDrive, percPitch, percTone, percDecay };
-inline constexpr uint32_t filterRows[] = { f1Mode, f1Cutoff, f1Resonance, f2Cutoff, f2Resonance, keyTrack };
+inline constexpr uint32_t filterRows[] = { f1Mode, f1Cutoff, f1Resonance, f2Cutoff, f2Resonance, keyTrack, filterStyle, filterDrive, resoComp };
 inline constexpr uint32_t envRows[] = { envMode, attack, decayRelease, chordRetrig, envToF1, envToCharacter };
 inline constexpr uint32_t modRows[] = { lfoShape, lfoRate, lfoSync, lfoSlew, lfoToPitch, lfoToF2, lfoToSpread, lfoToCharacter, envToSpread };
 inline constexpr uint32_t springRows[] = { springMix, springReturn, pressBase + Press::ping, springWidth, springTone, springDecay, output };
@@ -126,9 +126,11 @@ inline const char* shortName (uint32_t id)
         case lfoSlew: return "LFO Slew";
         case clockDiv: return "Clock Div";
         case direction: return "Direction";
+        case filterStyle: return "Flt Style";
+        case filterDrive: return "Flt Drive";
         default: break;
     }
-    if (id >= step1Pitch && id < ParamId::count)
+    if (id >= step1Pitch && id <= step8Velocity)
     {
         static char names[24][16];
         const int s = (int) (id - step1Pitch) / 3, f = (int) (id - step1Pitch) % 3;

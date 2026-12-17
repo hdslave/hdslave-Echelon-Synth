@@ -9,6 +9,7 @@
 #include "steps.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
@@ -527,6 +528,145 @@ void testSelfOscillation()
         }
 }
 
+// 0.4.8: Filter Style, Filter Drive and Reso Comp. A held C3 saw (Strings, one slot) into F1, its resonance measured
+// against the fundamental: Analog holds the peak down against Digital (0.4.7's filter), Hot more, Filter Drive more
+// again where the cutoff leaves it room; Reso Comp lifts the fundamental and takes the peak down. Small signals pass
+// Analog as Digital; Digital's Drive moves nothing under the top fifth of Resonance; from 90 % on every style holds L2's
+// tone, and Drive lowers it as a louder input would.
+void testFilterStyle()
+{
+    testName = "filter style";
+    const double f0 = 440.0 * std::exp2 ((48 - 69) / 12.0);
+    struct Take
+    {
+        double peakOverRoot, root, peak, rms;
+        std::vector<float> left;
+    };
+    // F1 at `cutoff`, the harmonic nearest it as the peak.
+    auto hold = [&] (float style, float drive, float comp, float res, float cutoff, float osc = 1.0f, float res2 = 0.1f) {
+        Run r;
+        r.engine.set (ParamId::model, 1.0f);
+        r.engine.set (ParamId::spread, 0.0f);
+        r.engine.set (ParamId::oscLevel, osc);
+        r.engine.set (ParamId::springMix, 0.0f);
+        r.engine.set (ParamId::envMode, 1.0f);
+        r.engine.set (ParamId::f1Cutoff, cutoff);
+        r.engine.set (ParamId::f1Resonance, res);
+        r.engine.set (ParamId::f2Resonance, res2);
+        r.engine.set (ParamId::filterStyle, style);
+        r.engine.set (ParamId::filterDrive, drive);
+        r.engine.set (ParamId::resoComp, comp);
+        r.engine.noteOn (48, 1.0f);
+        r.play (48000 * 2);
+        const double h = std::round (cutoffHz (cutoff) / f0);
+        const double root = toneAt (r.left, 48000, 96000, f0, 48000.0), peak = toneAt (r.left, 48000, 96000, h * f0, 48000.0);
+        return Take { 20.0 * std::log10 (peak / root), 20.0 * std::log10 (root), 20.0 * std::log10 (peak), r.rms (48000, 96000), r.left };
+    };
+    // 1.26 kHz, Resonance 70 % (measured: Digital -33.8, Analog -34.5, Hot -36.4 dB; Reso Comp: the root +3.6, the
+    // peak -5.9 dB).
+    {
+        const Take d = hold (0, 0, 0, 0.7f, 0.6f), a = hold (1, 0, 0, 0.7f, 0.6f), h = hold (2, 0, 0, 0.7f, 0.6f), c = hold (0, 0, 1, 0.7f, 0.6f);
+        check (a.peakOverRoot < d.peakOverRoot - 0.3 && h.peakOverRoot < a.peakOverRoot - 1.0,
+               "1.26 kHz, 70 %%: the peak over the root, Digital %.2f, Analog %.2f, Hot %.2f dB", d.peakOverRoot, a.peakOverRoot, h.peakOverRoot);
+        check (std::fabs (20.0 * std::log10 (h.rms / d.rms)) < 0.2, "Hot keeps the level (%+.2f dB)", 20.0 * std::log10 (h.rms / d.rms));
+        check (c.root - d.root > 3.0 && c.peak - d.peak < -5.0, "Reso Comp: the root %+.2f dB, the peak %+.2f dB", c.root - d.root, c.peak - d.peak);
+    }
+    // Filter Drive is the level into the saturation: under 80 % Resonance, Analog at 50 % is Hot and Hot at 50 % is
+    // Analog at 100 %, to the sample. At 317 Hz, where the cutoff leaves it room, it shapes the low end (Analog's third
+    // harmonic, measured: -25.4 dB, -19.5 driven).
+    {
+        const Take a = hold (1, 0, 0, 0.7f, 0.4f), ad = hold (1, 1, 0, 0.7f, 0.4f), a5 = hold (1, 0.5f, 0, 0.7f, 0.4f), h = hold (2, 0, 0, 0.7f, 0.4f),
+                   h5 = hold (2, 0.5f, 0, 0.7f, 0.4f);
+        check (a5.left == h.left && h5.left == ad.left, "Drive is the level into the saturation: Analog at 50 %% is Hot, Hot at 50 %% Analog at 100 %%");
+        const double third = toneAt (a.left, 48000, 96000, 3.0 * f0, 48000.0), thirdDriven = toneAt (ad.left, 48000, 96000, 3.0 * f0, 48000.0);
+        check (20.0 * std::log10 (thirdDriven / third) > 3.0, "317 Hz: Drive raises Analog's third harmonic %+.1f dB", 20.0 * std::log10 (thirdDriven / third));
+    }
+    // Reso Comp with no resonance on either filter: nothing to lift, to the sample.
+    check (hold (0, 0, 1, 0.0f, 0.6f, 1.0f, 0.0f).left == hold (0, 0, 0, 0.0f, 0.6f, 1.0f, 0.0f).left, "Reso Comp at Resonance 0: nothing moves");
+    // F2 on its own, F1 open (at 20 kHz its knee is faded out): Hot rounds F2's peak as it does F1's (measured: Digital
+    // -33.73, Hot -35.01 dB). Then Hot switched back to Digital while the note sounds: Digital's peak again (measured: to
+    // 0.001 dB), as if Hot had never been on (the knees go with it). Then Reso Comp up and back down: its shelf stops
+    // once its gains are back.
+    {
+        auto f2Take = [&] (float style, float styleAfter, float comp, bool& compStopped) {
+            Run r;
+            r.engine.set (ParamId::model, 1.0f);
+            r.engine.set (ParamId::spread, 0.0f);
+            r.engine.set (ParamId::springMix, 0.0f);
+            r.engine.set (ParamId::envMode, 1.0f);
+            r.engine.set (ParamId::f1Cutoff, 1.0f);
+            r.engine.set (ParamId::f1Resonance, 0.1f);
+            r.engine.set (ParamId::f2Cutoff, 0.6f);
+            r.engine.set (ParamId::f2Resonance, 0.7f);
+            r.engine.set (ParamId::filterStyle, style);
+            r.engine.set (ParamId::resoComp, comp);
+            r.engine.noteOn (48, 1.0f);
+            r.play (24000);
+            r.engine.set (ParamId::filterStyle, styleAfter);
+            r.engine.set (ParamId::resoComp, 0.0f);
+            r.play (24000);
+            compStopped = ! r.engine.resoCompWorking();
+            r.play (48000);
+            const double h = std::round (cutoffHz (0.6f) / f0);
+            return 20.0 * std::log10 (toneAt (r.left, 48000, 96000, h * f0, 48000.0) / toneAt (r.left, 48000, 96000, f0, 48000.0));
+        };
+        bool stopped = false, compStopped = false;
+        const double digital = f2Take (0, 0, 0, stopped), hot = f2Take (2, 2, 0, stopped), back = f2Take (2, 0, 0, stopped);
+        f2Take (0, 0, 1, compStopped);
+        check (hot < digital - 1.0, "F2 alone, F1 open: the peak over the root, Digital %.2f, Hot %.2f dB", digital, hot);
+        check (std::fabs (back - digital) < 0.05, "Hot then Digital: Digital's peak over the root (%+.3f dB off it)", back - digital);
+        check (compStopped, "Reso Comp back at 0: its shelf stops within half a second");
+    }
+    // Small signals: Analog as Digital.
+    {
+        const Take a = hold (0, 0, 0, 0.7f, 0.6f, 0.02f), b = hold (1, 0, 0, 0.7f, 0.6f, 0.02f);
+        double d = 0.0, all = 0.0;
+        for (size_t i = 0; i < a.left.size(); ++i)
+            d += ((double) a.left[i] - b.left[i]) * ((double) a.left[i] - b.left[i]), all += (double) a.left[i] * a.left[i];
+        check (10.0 * std::log10 (d / all) < -80.0, "quiet, Analog off Digital by %.1f dB", 10.0 * std::log10 (d / all));
+    }
+    // Digital's Drive at 80 % Resonance (its saturation not yet in): to the sample.
+    {
+        const Take a = hold (0, 0, 0, 0.8f, 0.6f), b = hold (0, 1, 0, 0.8f, 0.6f);
+        check (a.left == b.left, "Digital at 80 %%: Drive moves nothing");
+    }
+    // The top of Resonance: L2's tone whatever the style, Drive lowering it 12 dB at its top.
+    for (double hz : { 250.0, 2000.0 })
+        for (float resonance : { 0.9f, 1.0f })
+        {
+            double f[4], level[4];
+            std::vector<float> digital;
+            bool same = true;
+            const float settings[4][2] = { { 0, 0 }, { 1, 0 }, { 2, 0 }, { 0, 1 } };
+            for (int v = 0; v < 4; ++v)
+            {
+                Run r;
+                r.engine.set (ParamId::oscLevel, 0.0f);
+                r.engine.set (ParamId::percLevel, 0.0f);
+                r.engine.set (ParamId::springMix, 0.0f);
+                r.engine.set (ParamId::envMode, 1.0f);
+                r.engine.set (ParamId::f1Cutoff, cutoffKnob ((float) hz));
+                r.engine.set (ParamId::f1Resonance, resonance);
+                r.engine.set (ParamId::filterStyle, settings[v][0]);
+                r.engine.set (ParamId::filterDrive, settings[v][1]);
+                r.engine.noteOn (60, 1.0f);
+                r.play (96000);
+                f[v] = crossingHz (r.left, 48000, 96000, 48000.0), level[v] = r.rms (72000, 96000);
+                if (v == 0)
+                    digital = r.left;
+                else if (v < 3 && resonance > 0.95f)
+                    same &= r.left == digital;
+            }
+            check (std::fabs (cents (f[1], f[0])) < 1.0 && std::fabs (cents (f[2], f[0])) < 1.0 && std::fabs (20.0 * std::log10 (level[2] / level[0])) < 0.1,
+                   "%.0f Hz at %.0f %%: Analog %+.2f cents, Hot %+.2f cents, %+.2f dB off Digital", hz, 100.0 * resonance, cents (f[1], f[0]),
+                   cents (f[2], f[0]), 20.0 * std::log10 (level[2] / level[0]));
+            check (same, "%.0f Hz at %.0f %%: Analog and Hot are Digital to the sample", hz, 100.0 * resonance);
+            const double drop = 20.0 * std::log10 (level[3] / level[0]);
+            check (std::fabs (cents (f[3], f[0])) < 1.0 && drop < -11.0 && drop > -13.0, "%.0f Hz at %.0f %%: Drive at its top, %+.2f cents, %+.2f dB", hz,
+                   100.0 * resonance, cents (f[3], f[0]), drop);
+        }
+}
+
 // L2: a loop running away holds at about the same level wherever it runs away: in the filters' passband, at a resonant
 // peak, at 20 kHz with the cutoffs at the top (alone, at a resonant peak no louder than in the passband). Measured as
 // the demo was, with the voice playing and without the tone: Init's held note with Return at 100 % runs 0.9-6.9 dB over
@@ -570,6 +710,39 @@ void testRunawayLevel()
                 check (level > 0.003 && level < 1.12 * passband,
                        "cutoff %.0f Hz, resonance %.0f %%: at the resonant peak no louder than in the passband (RMS %.4f, %.4f)", cutoffHz (cutoff),
                        100.0 * resonance, level, passband);
+        }
+    }
+    // 0.4.8: with Reso Comp at the top lifting the low end (the bound counts its lift), the same, Hot and Analog driven
+    // as well (their saturation only lowers the filters' gain). And the loop's level stays its own within 4.5 dB: Reso
+    // Comp lifts an octave under the peak it runs away at (measured at 70 %: -3.1 dB, Hot driven +3.7; -8.6 when the
+    // limit also took the lift off).
+    for (const auto style : { std::array<float, 2> { 0, 0 }, std::array<float, 2> { 2, 1 } })
+    {
+        double passband = 0.0;
+        for (float resonance : { 0.1f, 0.5f, 0.7f })
+        {
+            double level[2];
+            float top = 0.0f;
+            for (int comp = 0; comp < 2; ++comp)
+            {
+                Run r;
+                drone (r, 0.0f, 1.0f);
+                r.engine.set (ParamId::f1Cutoff, 0.5f), r.engine.set (ParamId::f2Cutoff, 0.5f);
+                r.engine.set (ParamId::f1Resonance, resonance), r.engine.set (ParamId::f2Resonance, resonance);
+                r.engine.set (ParamId::resoComp, (float) comp);
+                r.engine.set (ParamId::filterStyle, style[0]), r.engine.set (ParamId::filterDrive, style[1]);
+                r.engine.noteOn (48, 1.0f);
+                r.play (48000 * 12);
+                level[comp] = r.rms (48000 * 10, 48000 * 12), top = r.peak (0);
+            }
+            if (resonance < 0.2f)
+                passband = level[1];
+            check (level[1] > 0.003 && level[1] < 1.12 * std::max (passband, 0.01) && top < 1.0f,
+                   "Reso Comp, style %.0f drive %.0f, resonance %.0f %%: the loop held (RMS %.4f, passband %.4f, peak %.3f)", style[0], style[1],
+                   100.0 * resonance, level[1], passband, top);
+            const double moved = 20.0 * std::log10 (level[1] / level[0]);
+            check (std::fabs (moved) < 4.5, "Reso Comp, style %.0f drive %.0f, resonance %.0f %%: the runaway's level its own (%+.2f dB)", style[0],
+                   style[1], 100.0 * resonance, moved);
         }
     }
     // An eight-note chord at full Osc Level at Return 75 % and just past it, where the loop cannot run away yet: the
@@ -1656,6 +1829,7 @@ int main (int argc, char**)
     testModels();
     testSpreadInterval();
     testSelfOscillation();
+    testFilterStyle();
     testRunawayLevel();
     testDroneHold();
     testPercFall();

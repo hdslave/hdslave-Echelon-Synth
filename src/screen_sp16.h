@@ -123,8 +123,9 @@ private:
     Ink scratch[capacity];
 };
 
-// The SOUND tab's eight banks (the plan's rows of three, paired: 1-2 Voice, 3-4 Mix/Perc, 5-6 Filters, 7-8
-// Envelope, 9-10 LFO, 12-13 Spring, 14-15 Clock, then 11 and 16).
+// The SOUND tab's nine banks (the plan's rows of three, paired: 1-2 Voice, 3-4 Mix/Perc, 5-6 Filters, 7-8
+// Envelope, 9-10 LFO, 12-13 Spring, 14-15 Clock, then 11 and 16; then 0.4.8's Filter Style row, with the Mixer Drive
+// and the two resonances it works with).
 struct SoundBank
 {
     const char* name;
@@ -134,7 +135,8 @@ struct SoundBank
 namespace banks
 {
 using namespace ParamId;
-inline constexpr SoundBank list[8] = {
+inline constexpr int count = 9;
+inline constexpr SoundBank list[count] = {
     { "VOICE", Scope::ratios, { playMode, model, tune, spread, character, glide } },
     { "MIX / PERC", Scope::levels, { oscLevel, percLevel, mixerDrive, percPitch, percTone, percDecay } },
     { "FILTERS", Scope::filters, { f1Mode, f1Cutoff, f1Resonance, f2Cutoff, f2Resonance, keyTrack } },
@@ -143,6 +145,7 @@ inline constexpr SoundBank list[8] = {
     { "SPRING", Scope::tank, { springMix, springReturn, springWidth, springTone, springDecay, output } },
     { "CLOCK", Scope::clock, { seqRun, seqRate, clockDiv, seqSync, swing, chance } },
     { "MOD / PATTERN", Scope::ratios, { lfoToSpread, lfoToCharacter, envToSpread, length, direction, quantize } },
+    { "FILTER STYLE", Scope::filters, { filterStyle, filterDrive, resoComp, mixerDrive, f1Resonance, f2Resonance } },
 };
 } // namespace banks
 
@@ -150,9 +153,9 @@ class ScreenSp16 final : Kit
 {
 public:
     enum Tab : int { perform, stepsTab, keysTab, sound, tabCount };
-    // The encoders' pages (clap.remote-controls): PERFORM, the picked step, the tuned key, then the eight banks. The
+    // The encoders' pages (clap.remote-controls): PERFORM, the picked step, the tuned key, then the nine banks. The
     // step and key pages follow the selection (the host is told: changed()).
-    static constexpr uint32_t remotePageCount = 11, stepPage = 1, keyPage = 2, firstBank = 3;
+    static constexpr uint32_t remotePageCount = 3 + banks::count, stepPage = 1, keyPage = 2, firstBank = 3;
     // An XY drag holds these two: the glue opens and closes their gestures together.
     static constexpr uint32_t dragX = ParamId::spread, dragY = ParamId::character;
 
@@ -292,7 +295,7 @@ public:
         {
             case stepsTab: return move (picked, 8);
             case keysTab: return move (plate, 8);
-            case sound: return move (bank, 8);
+            case sound: return move (bank, banks::count);
             default: return move (module, 4);
         }
     }
@@ -333,6 +336,7 @@ public:
 private:
     using Host = hdui::Host;
     static constexpr int railH = 44, taskY = 44, taskH = 181, contextY = 225, contextH = 60;
+    static constexpr int bankPitch = 36; // the SOUND tab's bank buttons: five rows of two in the task area
     static constexpr int tabX = 232, tabPitch = 79, tagX = 552, tagPitch = 76;
     static constexpr int columnPitch = 96, columnX = 8, columnW = 92, halfW = 390;
     static constexpr int fieldX = 256, fieldW = 524, fieldLeft = 52, fieldRight = 500, fieldTop = 16, fieldBottom = 145;
@@ -353,7 +357,7 @@ private:
         clearTarget = 23,
         plateTarget = 24,  // + key (KEYS)
         bankTarget = 32,   // + bank (SOUND)
-        field = 40,
+        field = bankTarget + banks::count,
     };
 
     std::unique_ptr<Canvas16> canvas;
@@ -408,7 +412,7 @@ private:
         }
         else
         {
-            const auto& b = banks::list[std::min<uint32_t> (index - firstBank, 7)];
+            const auto& b = banks::list[std::min<uint32_t> (index - firstBank, banks::count - 1)];
             for (int k = 0; k < 6; ++k)
                 ids[k] = b.ids[k];
             std::snprintf (name, size, "%s", b.name);
@@ -454,7 +458,10 @@ private:
                 return x >= columnX - 4 && x < columnX - 4 + 8 * columnPitch ? plateTarget + (x - columnX + 4) / columnPitch : none;
             default:
                 if (x >= 4 && x < 248)
-                    return bankTarget + std::min ((y - taskY) / 45, 3) * 2 + std::min ((x - 4) / 122, 1);
+                {
+                    const int b = std::min ((y - taskY) / bankPitch, (banks::count - 1) / 2) * 2 + std::min ((x - 4) / 122, 1);
+                    return b < banks::count ? bankTarget + b : none;
+                }
                 return none;
         }
     }
@@ -518,7 +525,7 @@ private:
             plate = what - plateTarget;
             out.press (pressBase + Press::plate + (uint32_t) plate);
         }
-        else if (what >= bankTarget && what < bankTarget + 8)
+        else if (what >= bankTarget && what < bankTarget + banks::count)
             bank = what - bankTarget;
     }
 
@@ -1022,14 +1029,14 @@ private:
     void bankButtons (const Raster& r) const
     {
         using namespace ink;
-        for (int b = 0; b < 8; ++b)
+        for (int b = 0; b < banks::count; ++b)
         {
-            const int x = 8 + (b & 1) * 122, y = 5 + (b >> 1) * 45, w = 118, h = 40;
+            const int x = 8 + (b & 1) * 122, y = 5 + (b >> 1) * bankPitch, w = 118, h = bankPitch - 4;
             const bool on = b == bank, pressed = target == bankTarget + b;
             chamfered (r, x, y, w, h, 8, on ? volt : pressed ? titaniumUp : carbon, on ? 0 : rule);
             char n[4] = { (char) ('1' + b), 0, 0, 0 };
-            r.text (x + 8, y + 4, n, on ? text : muted);
-            textBold (r, x + 8, y + 20, banks::list[b].name, on ? text : mercury);
+            r.text (x + 8, y + 3, n, on ? text : muted);
+            textBold (r, x + 8, y + 17, banks::list[b].name, on ? text : mercury);
         }
     }
     void bankList (const Raster& r) const
@@ -1038,7 +1045,7 @@ private:
         const auto& b = banks::list[bank];
         textBold (r, 8, 4, b.name, white);
         char s[32];
-        std::snprintf (s, sizeof (s), "BANK %d/8", bank + 1);
+        std::snprintf (s, sizeof (s), "BANK %d/%d", bank + 1, banks::count);
         textRight (r, r.w - 8, 4, s, muted);
         for (int k = 0; k < 6; ++k)
         {

@@ -17,6 +17,12 @@
 #endif
 // The SP-16's NEON build always inlines what the folders call at every step (ECHELON_NEON32_INLINE): its translation
 // unit is at GCC's inline growth limit, which left one model's out of line. The MPC build keeps GCC's choices.
+// Code added since 0.4.7 that runs only when its feature is on: kept out of line, and calling nothing GCC would
+// inline. This one translation unit sits at GCC's inline-unit-growth limit, where whatever is inlined takes budget
+// from other calls: 0.4.8's filter code inlined (and dsp::exp2 and prewarp inlined into it) moved which calls GCC
+// inlined elsewhere, dsp::exp2 in the cutoffs among them, and with -ffp-contract=fast the bits of 0.4.7's sound.
+#define ECHELON_APART __attribute__ ((noinline))
+
 #if ECHELON_NEON32
 #define ECHELON_NEON32_INLINE __attribute__ ((always_inline))
 #else
@@ -683,6 +689,41 @@ struct Svf
         a3 = g * a2;
         const float v1 = a1 * ic1 + a2 * v3;
         const float v2 = ic2 + a2 * ic1 + a3 * v3;
+        ic1 = 2.0f * v1 - ic1;
+        ic2 = 2.0f * v2 - ic2;
+        low = v2;
+        high = x - damping * v1 - v2;
+    }
+    // Analog (Filter Style): the band pass goes into the low pass's integrator through a soft saturation, as an analog
+    // filter's transconductance stage does, with its knee at 1 / knee. The saturation is taken as a gain, sat (u) / u,
+    // at the value the band pass's state predicts (the rational tanh of softClip: (27 + u^2) / (27 + 9 u^2), never
+    // under 1/9), and the filter is solved with that gain: one divide a sample. The band pass is the one the linear
+    // filter gives this sample (a1 has the damping in it): taken at the state instead, as an analog filter's state
+    // would be, the rate showed through (Strings at C5 into Analog at 2.5 kHz: -40 dB of aliasing for -82 dB here).
+    // Small signals pass as through run();
+    // a loud band pass slows the low pass's integrator, so the peak rounds off and darkens where it is loud while the
+    // low end under it passes as before, and the harmonics this makes come out through the integrator, not on top of
+    // the sound. Only the second integrator saturates: the first sees the high pass, the brightest of the three, and
+    // saturated it aliased at the base rate (C7 at -22 dB where the linear filter gives -50). With Saturating, the
+    // damping grows with the band pass as in runSaturating (the same prediction, so the same self-oscillation).
+    // Out of line (ECHELON_APART, above).
+    float knee = 0.0f;
+    template <bool Saturating>
+    ECHELON_APART void runAnalog (float x, float& low, float& high)
+    {
+        const float v3 = x - ic2;
+        float damping = k;
+        if constexpr (Saturating)
+        {
+            const float bp = a1 * (ic1 + g * v3);
+            damping = k + sat * bp * bp;
+            a1 = 1.0f / (1.0f + g * (g + damping));
+        }
+        const float u = a1 * (ic1 + g * v3) * knee, q = u * u;
+        const float n = 27.0f + q, d = 27.0f + 9.0f * q, gn = g * n;
+        // v1 = (g v3 + ic1) / (1 + g (damping + g2)) with g2 = g n / d, over 1 / d.
+        const float p = (g * v3 + ic1) / (d + g * (damping * d + gn));
+        const float v1 = d * p, v2 = gn * p + ic2;
         ic1 = 2.0f * v1 - ic1;
         ic2 = 2.0f * v2 - ic2;
         low = v2;

@@ -58,7 +58,7 @@ int main (int argc, char** argv)
     else if (mode == "keys")
         tap (232 + 2 * 79 + 30, 20), state.plates.store (1u);
     else if (mode == "sound")
-        tap (232 + 3 * 79 + 30, 20), tap (8 + 50, 44 + 45 + 20); // FILTERS
+        tap (232 + 3 * 79 + 30, 20), tap (8 + 50, 44 + 36 + 16); // FILTERS
     uint32_t now = 1000;
     screen.render (pixels.data(), W, H, W, now, true, dirty, SIXTEEN_SCREEN_MAX_DIRTY);
     if (mode == "perform-rest") // past the 4 s after the last input

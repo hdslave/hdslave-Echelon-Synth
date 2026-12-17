@@ -17,14 +17,19 @@
 > at a time, every folder's wave, Strings' and Drone's corners and the spring's dispersion among it, and hot Organ's
 > largest callback falls to 10.5 %; the MPC build is 0.4.5's. 0.4.7 changes no sound: the folders' steps and
 > Strings' and Drone's corners and waves are written by hand for the SP-16, and hot Drone in Mono costs a fifth less
-> (its largest callback 9.3 % of one to 7.3 %); the MPC build is 0.4.6's. No desktop build yet. **Not yet run on the MPC Sample or the SP-16 hardware** (the pages were checked in hdslaveOS's
+> (its largest callback 9.3 % of one to 7.3 %); the MPC build is 0.4.6's. 0.4.8 adds a row of three filter controls:
+> **Filter Style** (Digital, Analog, Hot) saturates both filters inside, as an analog filter's stage does, so a loud
+> resonance rounds off and the low end under it carries more of the sound; **Filter Drive** drives that harder;
+> **Reso Comp** lifts the low end as Resonance rises and takes as much off the top. At their defaults (Digital, 0, 0)
+> every sound, preset and saved state plays as in 0.4.7 to the bit on both builds, for 0.4–0.8 % more a callback on
+> the SP-16; Analog costs 6–9 % more there, Hot driven with Reso Comp 8–12 % ("Cost"). No desktop build yet. **Not yet run on the MPC Sample or the SP-16 hardware** (the pages were checked in hdslaveOS's
 > CLAP host and in a DriftOS preview), and not yet judged by ear.
 
 **An eight-oscillator paraphonic synthesizer as a CLAP plug-in for the Akai MPC Sample (and, later, the SP-16 and
 desktops).** It is modelled on the signal flow of Eowave's Quadrantid Swarm: eight oscillators of one model played
 as a stack (Mono) or as eight notes (Chord), a percussion voice, two filters, one VCA, a Drone latch, and a spring
 reverb whose return feeds back into the mixer. Hosts list it as **hdslave Echelon** (id `com.hdslave.echelon`,
-version 0.4.7). The hardware's name appears only in this README; the plug-in's names, presets and texts are its own.
+version 0.4.8). The hardware's name appears only in this README; the plug-in's names, presets and texts are its own.
 Echelon is not made or endorsed by Eowave and contains none of its code or artwork.
 
 The full list of synths and drum machines is [hdslave Synths & Drum Machines](https://github.com/hdslave/hdslave-Synths-and-Drum-Machines).
@@ -101,6 +106,18 @@ draws it (its prose gives the other order; the plan follows the diagram).
   87 % it holds a tone of its own at its cutoff (within −18 to +5 cents from 60 Hz to 15 kHz), with nothing playing
   into it, at about the same level whatever the cutoff. Key Track, Env to F1 (±7 octaves), LFO to F2 (±5 octaves)
   and the mod wheel (F1, up to an octave).
+- **Filter Style** (0.4.8), on both filters. **Digital** is the filter above, to the bit. **Analog** puts a soft
+  saturation inside each filter, where its band pass feeds its low pass, as an analog filter's stage does: small
+  signals pass as before, a loud resonance rounds off and darkens where it is loud, and the low end under it carries
+  more of the sound. **Hot** saturates twice as hard. **Filter Drive** drives the saturation harder, as an input up to
+  four times (12 dB) louder with its level taken back after. Past 80 % Resonance it also drives the saturation that
+  holds the filters' own tone, in every style, so that tone plays up to 12 dB quieter; in Digital that is all it does.
+  The style fades out over 80–90 % Resonance, so from 90 % every style holds the same tone, and it is held back at
+  higher cutoffs, where it would alias ("Deliberate choices"). **Reso Comp**: as Resonance rises, more of a filter's
+  level goes into its peak, and the low end under it sounds thinner. Reso Comp tilts F2's output by up to half the
+  louder filter's peak in dB (at most 12 dB): the low end, from about an octave under the lower low pass down, up by
+  half of that and the top down by half (with F1 on high pass, F2's cutoff). At 0 it does nothing. A sound that sits
+  under the cutoff plays louder with it: an acid line at Resonance 70 % 5.0 dB at 100 %, a driven bass 3.0 dB.
 - **LFO**: eight shapes (Sine, Triangle, Ramps, S&H, Smooth, Walk, **Step CV**, which walks the eight Step Pitch
   values), free 0.02–40 Hz or synced to the host's beats (8 bars to 1/32, triplets), with Slew; to Pitch, F2,
   Spread and Character. Envelope to F1, Character and Spread.
@@ -190,7 +207,8 @@ The pages show what the plug-in does: nothing on them changes the sound.
 
 Ten pages. **Minus** and **Plus** move between them and stop at both ends: PLAY, STEPS, KEYS, then VOICE, MIX,
 FILTER, ENV, MOD, SPRING and SEQ (while a value is being edited they step it by a sixteenth of its range instead).
-**K1–K3** turn what the dock at the bottom names.
+**K1–K3** turn what the dock at the bottom names. FILTER has nine rows from 0.4.8: Filter Style, Filter Drive and
+Reso Comp follow Key Track.
 
 | Page | Wheel | Push | Shift+Push (where the host passes it) | K1–K3 |
 |---|---|---|---|---|
@@ -233,10 +251,10 @@ go on what it went down on.
 | PERFORM | four modules: MODEL, PLAY MODE, ENV (a tap takes the next choice and auditions it), AUDITION; the XY field: Spread across, Character up, held to the field while the finger drags | the module / its action | Spread, Character, F1 Cutoff, F2 Cutoff, Spring Return, Perc Level (F1 Resonance, Spring Mix) |
 | STEPS | a step's column picks it; COPY, PASTE, UNDO | the step / auditions it | the step's Pitch, Gate, Velocity, Seq Rate, Swing, Chance (Length, Direction) |
 | KEYS | a plate latches or lets go; CLEAR | the plate / latches it | the plate's pitch, Attack, Decay/Release, F1 Cutoff, F2 Cutoff, Spring Mix (Spread, Character) |
-| SOUND | eight banks: VOICE, MIX / PERC, FILTERS, ENVELOPE, LFO, SPRING, CLOCK, MOD / PATTERN; each with its scope | the bank / auditions | the bank's six |
+| SOUND | nine banks: VOICE, MIX / PERC, FILTERS, ENVELOPE, LFO, SPRING, CLOCK, MOD / PATTERN and (0.4.8) FILTER STYLE (Filter Style, Filter Drive, Reso Comp, Mixer Drive, both Resonances); each with its scope | the bank / auditions | the bank's six |
 
-The encoders' pages are CLAP remote controls: eleven of them (PERFORM, the step in edit, the key plate in tune, the
-eight banks). The page shows the host the one for its tab (`suggest_page`) and tells it when the step or plate they
+The encoders' pages are CLAP remote controls: twelve of them (PERFORM, the step in edit, the key plate in tune, the
+nine banks). The page shows the host the one for its tab (`suggest_page`) and tells it when the step or plate they
 follow changes (`changed`). They are offered only to a host of `org.sixteen.screen-host/2`, so the MPC's Edit list
 keeps the parameter modules. Every value the page sets goes to the host inside its own gesture; an XY drag holds
 Spread's and Character's gestures open from finger down to finger up, and the host's state is marked changed once
@@ -276,7 +294,10 @@ Chiptune and Grain trims (below); the sequencer's details where the plan gives n
 next clock, the preview's tempo (the host's) and its running whatever Seq Run is, MIDI auditioning steps in
 Sequence by the MPC's pad layout, a Rest auditioned as a Voice, the steps playing at C4, Drone's latch taken by the
 first voiced step, and that a Reset pressed before a Play or a jump is dropped (the later of the two lines the
-sequence up with the song's place; the plan gives both rules and not their order).
+sequence up with the song's place; the plan gives both rules and not their order). In 0.4.8: Filter Style, Filter
+Drive and Reso Comp are the plug-in's own (the hardware's filters have one sound), with every value in them: where
+the saturation sits and its curve, the knees (Analog 2, Hot 4), Drive's range (×4), the fade over Resonance, the
+ceiling over the cutoff, and Reso Comp's share of the peak (half), its top (12 dB) and its corner (an octave under).
 
 ## Deliberate choices
 
@@ -317,6 +338,24 @@ sequence up with the song's place; the plan gives both rules and not their order
   ended, while the spring's tail still rings (nothing before the spring sounds then): what the host sends with a note
   is in place for it in whatever order it comes, decided by whether the voice was silent before the events, not by
   which came first.
+- **Filter Style stays out of the top of Resonance and the top of the band** (0.4.8). Its saturation fades out over
+  80–90 % Resonance, where the filters' own saturation holds their tone: from 90 % up every style plays the same tone
+  (carried on to the top, Hot flattened it by 28 cents at 90 %). And the knee is held under a ceiling that falls as the
+  cutoff rises, set by measure so that the aliasing stays at the linear filter's or under −60 dB (the exceptions
+  are under "Sound quality"): all of Hot's Drive up to 453 Hz, Analog's whole knee from 1.8 to 3.6 kHz, half as much each half octave over that, and nothing
+  from 16 kHz. Drive therefore does more under a low cutoff than under a high one, and Hot sounds like Analog above
+  about 4 kHz.
+- **Filter Drive in Digital** moves only the filters' own saturation, which acts from 80 % Resonance: under that,
+  Digital at any Drive is Digital at 0, to the bit.
+- **Reso Comp is counted in the return's bound, and not in its limiter.** The bound that keeps feedback dying away up
+  to 75 % Return counts Reso Comp's lift, so with it on the loop is turned down as much as the lift. The limiter past
+  75 % is left as it was, so a runaway tone with Reso Comp at the top plays at its own level within 4.5 dB (measured
+  at Resonance 70 %: 3.1 dB quieter, Hot driven 3.7 dB louder; taking the lift off in the limiter too made it 8.6 dB
+  quieter).
+- **With Reso Comp on, the filters run through Filter Style's code even in Digital,** so a filter at Digital rounds
+  its last bits differently there (the same filter, in a different order of operations). At Reso Comp 0 that code
+  does not run and Digital is 0.4.7's filter to the bit. Set back to 0 while a note sounds, Reso Comp glides out and
+  the plain filters take over within 0.5 s (unit test); Hot set back to Digital plays Digital's level within 0.05 dB.
 
 ## Levels (measured, not judged)
 
@@ -355,10 +394,10 @@ The previews as played span 12 LU: Kicks −14.0, Interval Stack −15.0, Stack 
 Grain Cloud −23.0, Metal Steps −23.2, Chip Sequence −25.9, Metal Rhythm −26.1 LUFS (its hits peaking 23.8 dB over its
 loudness). Chip Sequence's Output is 0.85 (the others' 0.6–0.62): at 0.6 it played at −32.0 LUFS.
 
-## Sound quality (measured, 0.4.2 to 0.4.4)
+## Sound quality (measured, 0.4.2 to 0.4.4, and 0.4.8)
 
 Nothing here was judged by ear. `make quality` (`tests/quality.cpp`) measures what an ear tends to catch first,
-and `make test` runs `quality check`: 33 limits. 0.4.1 fails each of the first 23, and 0.4.3 ten of 0.4.4's: the nine
+and `make test` runs `quality check`: 44 limits (0.4.8 added 11, "Filter Style" below). 0.4.1 fails each of the first 23, and 0.4.3 ten of 0.4.4's: the nine
 new on aliasing and the top of the band, and Drone's at Spread 1 tightened (the tenth new one, a state loaded while a
 note sounds, it passes).
 
@@ -508,6 +547,46 @@ What is left:
 - **The runaway's DC:** at Spring Mix 0.5 and Decay 1.0 the self-sustaining return sits 31 dB under its RMS (the
   return limiter is asymmetric after the loop's DC blocker). Changing it moves every spring and Reed Chord's with it.
 
+### Filter Style, Filter Drive and Reso Comp (0.4.8)
+
+Measured on the MPC build (`quality style`, `clicks`, `zipper`); `quality check` holds the 11 new limits.
+
+| Aliasing, F1 Resonance 60 %, Spread and Character 50 % (dB of the band's power) | Digital | Analog | Hot | Hot, Drive 100 |
+|---|---|---|---|---|
+| Chiptune C3, F1 1.8 kHz | −97.8 | none | none | none |
+| Organ C3, F1 2.5 kHz | −145.7 | none | none | none |
+| Strings C5, F1 3.6 kHz | −138.0 | none | none | none |
+| Chiptune C7, F1 3.6 kHz | −59.7 | −61.0 | −61.0 | −61.0 |
+| Organ C5, F1 5 kHz | none | none | none | none |
+
+"None" is nothing counted (each is a case where the ceiling over the cutoff bites; without it, Hot at all of Drive
+read −21.5 to −56.8 dB and Analog −52.0). A wider grid, outside `make test` (a scratch program run on the Mac
+build): Organ, Strings and Chiptune at C3, C5 and C7, Resonance 10 % and 60 %, 19 cutoffs from 159 Hz to 14 kHz,
+Analog, Hot, Analog at Drive 100, Hot at Drive 50 and 100, 1,710 measures against the higher of the linear filter's
+own figure and −60 dB:
+
+- 1,626 at or under it (or within 0.05 dB), and 60 between 0.1 and 1 dB over, where the linear filter's own aliasing
+  is already −31 to −60 dB (Chiptune and Organ at C7 most).
+- 18 more than 1 dB over: C3 at Resonance 60 % with the cutoff at 1.1–1.5 kHz, in Hot or driven harder (2–16 dB
+  over; Analog undriven is within). Looked at bin by bin at 1.1 and 1.5 kHz they are not foldover but partials the
+  saturation makes between Spread's detuned slots, in the 192 kHz reference as well, about 10 dB louder at 48 kHz.
+- 6 more: Chiptune C5 at 159 Hz under all of Hot's Drive (−46.5 dB against −49.1), and Organ C5 at 6.1 kHz in every
+  style (−57.9 dB against −59.9).
+
+| Switched or swept while a note sounds | dB |
+|---|---|
+| Strings, F1 630 Hz Resonance 70 %, Hot at Drive 100 from the start: its own highs | −50.3 |
+| Filter Style Digital to Hot at once | −56.1 |
+| Filter Drive 0 to 100 at once, Hot | −47.7 |
+| Reso Comp 0 to 100 at once, Resonance 80 % | −80.7 |
+| Reso Comp 100 to 0 at once | −73.8 |
+| Zipper excess, Filter Drive 0 to 100 as a CC sweep, Hot / Reso Comp | 0.1 / 0.0 |
+
+Filter Style switches at once and reads under Hot's own highs; Filter Drive at once reads 2.6 dB over them (a step
+in the saturation's level, which is taken back after the filters); Reso Comp glides in and out over a few ms, so
+neither way reads as a click. The A/B renders (`Previews/Echelon/0.4.8 Filter Style/`) give each style's share of
+the power over 2 kHz and under 250 Hz.
+
 ## Previews
 
 `../Previews/Echelon/` (on the author's machine), thirteen as `.wav` and `.m4a`, each matched to −24.9 LUFS with
@@ -525,7 +604,10 @@ sweep's values, and matches 0.4.2's sample for sample up to its sweep and within
 the five that play the folders (Folded Stack, Spring-Fed Drone, Stack Under a Filter Tone, Folded Strings, Drone
 Fifths) and all four level checks were rendered again, at levels within 0.1 dB of 0.4.3's; the other eight previews
 are the same to the sample. 0.4.3's copies are kept in `0.4.3/` and `Level checks/0.4.3/`, and `0.4.4 A-B/` holds
-five short passages from both versions at one gain, where 0.4.3 aliased most or dulled the top.
+five short passages from both versions at one gain, where 0.4.3 aliased most or dulled the top. 0.4.8 changes none
+of the thirteen (they play at the defaults). `0.4.8 Filter Style/` holds six takes (an acid line, a resonant sweep, a
+driven bass, filter envelope stabs, Metal Steps and Sequence Over a Drone) each in Digital, Analog, Hot, Hot at Drive
+100 and Digital at Reso Comp 100, each take's five at one loudness, and back to back.
 
 The matching hides the levels, so `make render-ear` writes four level checks (`Level checks/` beside the previews),
 each at one gain for the whole file:
@@ -549,18 +631,21 @@ Organ patch played by the sequencer on the song's clock in 32nd notes, swung, ev
 
 | Mode | Instructions a block | Share at 1 IPC |
 |---|---|---|
-| hot Organ, Mono / Chord | 248,522 / 219,142 | 5.2 % / 4.6 % |
-| hot Strings, Mono / Chord | 159,897 / 175,492 | 3.3 % / 3.7 % |
-| hot Drone, Mono / Chord | 246,048 / 186,170 | 5.1 % / 3.9 % |
-| hot Reed, Mono / Chord | 144,628 / 146,036 | 3.0 % / 3.0 % |
-| hot Metal, Mono / Chord | 104,357 / 122,087 | 2.2 % / 2.5 % |
-| hot Chiptune, Mono / Chord | 98,079 / 111,941 | 2.0 % / 2.3 % |
-| hot Grain, Mono / Chord | 104,269 / 121,279 | 2.2 % / 2.5 % |
-| hot Noise, Mono / Chord | 96,661 / 123,789 | 2.0 % / 2.6 % |
-| hot sequence | 259,883 | 5.4 % |
-| feedback: the hot modes with both resonances and Spring Return at 100 % | 101,507 (Noise, Mono; 0.4.3's, not run again)–**252,870** (Organ, Mono) | 2.1–**5.3 %** |
-| typical (an Organ line at Init) | 164,470 | 3.4 % |
-| stopped | 9,238 | 0.2 % |
+| hot Organ, Mono / Chord | 248,899 / 219,526 | 5.2 % / 4.6 % |
+| hot Strings, Mono / Chord | 160,273 / 175,876 | 3.3 % / 3.7 % |
+| hot Drone, Mono / Chord | 246,440 / 186,554 | 5.1 % / 3.9 % |
+| hot Reed, Mono / Chord | 145,020 / 146,421 | 3.0 % / 3.1 % |
+| hot Metal, Mono / Chord | 104,749 / 122,472 | 2.2 % / 2.6 % |
+| hot Chiptune, Mono / Chord | 98,455 / 112,309 | 2.1 % / 2.3 % |
+| hot Grain, Mono / Chord | 104,661 / 121,664 | 2.2 % / 2.5 % |
+| hot Noise, Mono / Chord | 97,054 / 124,173 | 2.0 % / 2.6 % |
+| hot sequence | 260,255 | 5.4 % |
+| feedback: the hot modes with both resonances and Spring Return at 100 % | 101,507 (Noise, Mono; 0.4.3's, not run again)–**253,247** (Organ, Mono) | 2.1–**5.3 %** |
+| typical (an Organ line at Init) | 164,838 | 3.4 % |
+| stopped | 9,294 | 0.2 % |
+| 0.4.8 in Analog: Organ / Drone in Mono, Reed in Chord | 259,729 / 257,460 / 157,094 | 5.4 % / 5.4 % / 3.3 % |
+| the same, Hot with Filter Drive and Reso Comp at 100 % | 262,144 / 259,767 / 160,230 | 5.5 % / 5.4 % / 3.3 % |
+| hot Organ in Mono with feedback, Hot, Drive and Reso Comp at 100 % | 272,603 | 5.7 % |
 
 The pages add about 2,150 instructions to every block in every mode (0.4.0): the output's peak for the meter and
 what the page shows, published from the audio side whether a page is open or not. Without that, against 0.2.0 the
@@ -592,18 +677,21 @@ misses and stalls are not counted, so the share at one instruction a cycle is a 
 
 | Mode | Average a callback | Largest | Share (average / largest) |
 |---|---|---|---|
-| hot Organ, Mono / Chord | 94,606 / 86,784 | 144,462 / 98,396 | 6.5 / 6.0 %, 10.0 / 6.8 % |
-| hot Strings, Mono / Chord | 69,419 / 69,078 | 95,801 / 79,056 | 4.8 / 4.8 %, 6.6 / 5.5 % |
-| hot Drone, Mono / Chord | 89,761 / 72,836 | 105,842 / 84,083 | 6.2 / 5.0 %, 7.3 / 5.8 % |
-| hot Reed, Mono / Chord | 86,163 / 85,011 | 97,231 / 91,175 | 6.0 / 5.9 %, 6.7 / 6.3 % |
-| hot Metal, Mono / Chord | 59,193 / 68,273 | 66,837 / 74,046 | 4.1 / 4.7 %, 4.6 / 5.1 % |
-| hot Chiptune, Mono / Chord | 57,107 / 63,611 | 64,586 / 69,693 | 4.0 / 4.4 %, 4.5 / 4.8 % |
-| hot Grain, Mono / Chord | 59,312 / 68,150 | 67,029 / 74,121 | 4.1 / 4.7 %, 4.6 / 5.1 % |
-| hot Noise, Mono / Chord | 50,468 / 62,846 | 58,018 / 69,654 | 3.5 / 4.3 %, 4.0 / 4.8 % |
-| hot sequence | 100,873 | 121,099 | 7.0 %, 8.4 % |
-| feedback: the sixteen hot modes | 53,829 (Noise, Mono)–97,601 (Organ, Mono) | 60,429 (Noise, Mono)–**147,397** (Organ, Mono) | 3.7–6.8 %, 4.2–**10.2 %** |
-| typical | 71,100 | 79,366 | 4.9 %, 5.5 % |
-| stopped | 5,805 | 5,835 | 0.4 % |
+| hot Organ, Mono / Chord | 95,108 / 87,286 | 145,016 / 98,950 | 6.6 / 6.0 %, 10.0 / 6.8 % |
+| hot Strings, Mono / Chord | 69,985 / 69,644 | 96,435 / 79,690 | 4.8 / 4.8 %, 6.7 / 5.5 % |
+| hot Drone, Mono / Chord | 90,332 / 73,434 | 106,519 / 84,757 | 6.2 / 5.1 %, 7.4 / 5.9 % |
+| hot Reed, Mono / Chord | 86,537 / 85,385 | 97,628 / 91,569 | 6.0 / 5.9 %, 6.8 / 6.3 % |
+| hot Metal, Mono / Chord | 59,567 / 68,647 | 67,234 / 74,440 | 4.1 / 4.7 %, 4.7 / 5.1 % |
+| hot Chiptune, Mono / Chord | 57,481 / 63,985 | 64,983 / 70,087 | 4.0 / 4.4 %, 4.5 / 4.8 % |
+| hot Grain, Mono / Chord | 59,687 / 68,524 | 67,426 / 74,518 | 4.1 / 4.7 %, 4.7 / 5.2 % |
+| hot Noise, Mono / Chord | 50,842 / 63,220 | 58,392 / 70,048 | 3.5 / 4.4 %, 4.0 / 4.8 % |
+| hot sequence | 101,366 | 121,643 | 7.0 %, 8.4 % |
+| feedback: the sixteen hot modes | 54,203 (Noise, Mono)–98,103 (Organ, Mono) | 60,826 (Noise, Mono)–**147,954** (Organ, Mono) | 3.7–6.8 %, 4.2–**10.2 %** |
+| typical | 71,602 | 79,923 | 5.0 %, 5.5 % |
+| stopped | 5,859 | 5,889 | 0.4 % |
+| 0.4.8, nine hot modes in Analog: Organ and Drone in Mono, every other model in Chord | 67,198 (Noise, Chord)–100,565 (Organ, Mono) | 74,080 (Noise, Chord)–150,899 (Organ, Mono) | 4.6–7.0 %, 5.1–10.4 % |
+| the same, Hot with Filter Drive and Reso Comp at 100 % | 70,358 (Noise, Chord)–102,354 (Organ, Mono) | 77,599 (Noise, Chord)–152,633 (Organ, Mono) | 4.9–7.1 %, 5.4–10.6 % |
+| hot Organ in Mono with feedback, Hot, Drive and Reso Comp at 100 % | 108,727 | **158,703** | 7.5 %, **11.0 %** |
 
 On the SP-16 the pages add about 1,480 guest instructions to every callback (0.4.0). Without that, the hot modes are
 2–10 % under 0.2.0 (Reed the most) and typical 5 %, for the same reason; stopped is 3 % over. The first callback, where a patch's values all arrive at once, is counted apart: 72k (typical) to 171k (the hot
@@ -665,20 +753,35 @@ dearest of the models on average (94,606) and at its largest (144,462). The SP-1
 instruction and their 28 pictures are 0.4.6's byte for byte. Baseline `build/Echelon-sp16.clap` 0.4.6 SHA-256
 `665a12da…86a4`, 0.4.7 `9f2783ae…60c5`. The MPC build is 0.4.6's byte for byte but for the version and the build id.
 
+0.4.8 against 0.4.7, at the new controls' defaults (the same sound): Filter Style, Filter Drive and Reso Comp at
+Digital, 0 and 0 keep their code out of the loop, but the checks that keep it out (one a segment, a few a control
+tick) and what the compiler lays out around them cost more in every mode. On the SP-16, the average callback 374
+(Reed, Metal, Chiptune, Grain, Noise) to 598 (Drone in Chord) guest instructions more, 0.4–0.8 %; the largest 394 to
+677 more; stopped 54. Compared callback by callback (1,378 a mode, all 35 modes), every callback costs more, by at
+most 677. On the MPC, 368–393 instructions a block more in every hot mode and typical (0.15–0.41 %), stopped 56. The
+styles' own cost, against Digital at the same settings: on the SP-16, Analog 3,978–5,549 guest instructions a
+callback more on average (5.7–8.7 %), Hot with Filter Drive and Reso Comp at 100 % 7,137–7,894 (7.6–12.0 %), at most
+10,624 (hot Organ in Mono with feedback, whose largest callback is then 11.0 % of the A9 at one instruction a cycle,
+from 10.2 %); on the MPC 4.4–7.3 % and 5.3–9.4 %. With both resonances at 100 % Analog costs nothing more (its
+saturation has faded out there), but Reso Comp at 100 % still runs Filter Style's code. Baseline `build/Echelon-sp16.clap`
+0.4.7 SHA-256 `9f2783ae…60c5`, 0.4.8 `b58c151d…ec6a`; the first callback was not measured again.
+
 **The pages.** A frame of each page's paint, as its host paints it. MPC (`tools/bench.sh`, callgrind, a frame every
 40 ms; 72 M cycles of one A55 core between frames):
 
 | PLAY moving (Sequence, the song playing) | PLAY, K1 turning | PLAY at rest | STEPS playing | KEYS, K1 turning | FILTER, a value edited | a whole repaint |
 |---|---|---|---|---|---|---|
-| 785,002 | 860,901 | 1,704 | 146,398 | 503,725 | 438,925 | 829,689 |
+| 785,012 | 860,886 | 1,742 | 147,132 | 503,838 | 458,475 | 829,716 |
+
+(0.4.8: FILTER with a value edited 4.5 % more than in 0.4.7, for its nine rows; the rest within 734 instructions.)
 
 SP-16 (`tools/bench-sp16.sh`, guest instructions under qemu-arm as a Cortex-A9, a frame every 33 ms, DriftOS's
-fastest: 32.9 M cycles of the 996 MHz A9 between frames; average / largest; measured on 0.4.7, and 0.4.6 to the
-instruction):
+fastest: 32.9 M cycles of the 996 MHz A9 between frames; average / largest; measured on 0.4.8, and 0.4.7 within
+31–882 guest instructions a frame):
 
 | PERFORM moving | PERFORM, an XY drag | PERFORM at rest | STEPS playing | KEYS, E1 turning | SOUND, F1 Cutoff turning | a whole repaint |
 |---|---|---|---|---|---|---|
-| 1,943,355 / 2,753,633 | 2,341,048 / 2,722,202 | 1,241 | 391,368 / 1,714,977 | 1,674,165 / 1,820,000 | 1,243,175 / 1,387,228 | 1,779,386 / 1,882,909 |
+| 1,943,919 / 2,754,194 | 2,341,612 / 2,722,762 | 1,272 | 391,400 / 1,715,011 | 1,675,047 / 1,820,882 | 1,243,685 / 1,387,738 | 1,779,947 / 1,883,467 |
 
 At one instruction a cycle the busiest SP-16 frame is 8.4 % of the time between frames, on the host's UI thread,
 beside the audio on the same cores. At rest both pages find nothing to draw.
@@ -720,20 +823,31 @@ devices, only while playing or for 4 seconds after an input: the pages above dra
   residuals is the derivative of the next, continuous, and falls to 0 three samples out, the kernel's moments 1 to 3
   are 0, the six-step forms the folder evaluates give the residuals' own values, its branch-free fold is the folder's
   to the bit and its asin (no libm call) within 1e-7 of a turn, and the half-band filter passes 1, 10, 15 and 20 kHz
-  within 0.01 dB and holds every 500 Hz from 28 to 47.5 kHz 90 dB down.
+  within 0.01 dB and holds every 500 Hz from 28 to 47.5 kHz 90 dB down. 0.4.8's Filter Style row: Analog and Hot
+  lower a resonant note's peak against its root (Hot by more) at the same level within 0.2 dB, Reso Comp lifts the
+  root over 3 dB and takes the peak down over 5; Drive is the level into the saturation (Analog at Drive 50 % is Hot
+  to the sample, Hot at 50 % Analog at 100 %) and raises Analog's third harmonic; at Resonance 0 Reso Comp moves
+  nothing; F2 alone (F1 open) takes the style; Hot switched back to Digital while a note sounds plays Digital's peak
+  again (within 0.05 dB), and Reso Comp set back to 0 stops its shelf within 0.5 s; a quiet note in Analog plays as in
+  Digital, the difference over 80 dB under it; Digital's Drive moves nothing at 80 % Resonance; from 90 % every style's
+  self-oscillating tone is Digital's (within 1 cent and 0.1 dB at 90 %, to the sample at 100 %), and Drive at its top
+  lowers it 11–13 dB at the same pitch; the runaway's bound
+  and its limiter hold with Reso Comp at 100 % (Digital, and Hot driven), its level within 4.5 dB of its own.
 - `tests/quality.cpp` (0.4.2): `make quality` prints the clicks, the zipper sweeps, the DC, the aliasing table and
   (0.4.4) the top of the band ("Sound quality"), `quality alias Organ Reed` only those models. `make test` runs
-  `quality check`, its 33 limits.
+  `quality check`, its 44 limits.
 - `tests/host.cpp`: the built plug-in loaded from its file and played as hdslaveOS plays it: parameters and their
   texts (Spread's "st" and "%"), no hardware names, state and presets, block sizes 1/37/64/128/4096 alike (and in
   0.4.4 a passage through the folders: Spread moved while a note sounds, Play Mode and Model switches, out to Reed
   and back into Organ while a note sounds), same-frame
   notes and on-on-off, the host's silence storm, loads taken whole or not at all, settings sent with a note, the
   feedback (dies away up to 75 %, runs away and holds past it, silent after CC 120), Width, pitch at 44.1/48/96 kHz,
-  the tail; all 72 parameters at their fixed ids and their texts, the state (72 pairs) and twelve presets; the
+  the tail; all 75 parameters at their fixed ids and their texts, the state (75 pairs; a 0.4.7 state of 72 pairs
+  loads, with Filter Style's row at Digital, 0 and 0) and twelve presets; the
   sequence through the process call alike at blocks 1/37/64/128/4096 on both clocks, its own clock asking for every
   block (and none on the host's clock stopped), a flush that starts it asking too, a CC storm.
-  The two pages (0.4.0), each through its own extension as its host calls it: every page's K1–K3 or encoder page,
+  The two pages (0.4.0), each through its own extension as its host calls it (0.4.8: the FILTER page's cursor to
+  Filter Style and back, twelve encoder pages and no thirteenth, the ninth bank by a tap and by SELECT): every page's K1–K3 or encoder page,
   a partial repaint equal to a whole one pixel for pixel (between two animation poses too, and at rest after a
   tail), the rest after 4 s with nothing drawn or asked for, each input's values told to the host (on the SP-16 inside
   their gestures, the XY drag in one pair, a drag longer than the queue's room still in order, a refused report waiting
@@ -742,8 +856,13 @@ devices, only while playing or for 4 seconds after an input: the pages above dra
   page's ways in without Shift+Push (0.4.1): PING past ENV rings the spring and moves no chip; the MENU stop (where
   the wheel stops and turns back, K1–K3 on step 8), Copy and Paste armed for one Push and silent, the next Push an
   audition again, Undo Paste, an empty Undo that does nothing, CANCEL and another page letting go of an armed Push.
-- `tests/fingerprint.cpp`: 122 scenarios hashed to the bit against `tests/fingerprint.txt`; each block-size twin must
-  match its 128-frame scenario. 0.4.6 added five and 0.4.7 ten, each with the previous version's hashes (below). 0.3.0 added 43 (the five presets, the sequencer on the host's clock with Stop and a
+- `tests/fingerprint.cpp`: 155 scenarios hashed to the bit against `tests/fingerprint.txt`; each block-size twin must
+  match its 128-frame scenario. 0.4.6 added five and 0.4.7 ten, each with the previous version's hashes (below).
+  0.4.8 added 33 and moved none of the 122 before them, on the MPC build or the SP-16's (against 0.4.7's own ARM
+  build): Analog on a resonant phrase; Hot with both filters resonant, the cutoff swept bottom to top and F1's
+  Resonance through its top fifth; Digital's Drive on a self-oscillating filter; Hot driven on a low chord; Reso Comp
+  on a Drone through the spring's return, moved, taken off and put back; eight random patches over all 75 parameters
+  (`random08-*`); and block-size twins of five of them. 0.3.0 added 43 (the five presets, the sequencer on the host's clock with Stop and a
   jump, the song straight through, Free, a late wrap at 44.1 kHz, jitter, eight random patches over all 72
   parameters, block twins and 44.1/96 kHz twins) and changed 25, all of them by the new models: the eight
   `model-<new model>` scenarios, which played Organ's sound before, and 17 random ones whose drawn Model is one of the
@@ -771,7 +890,7 @@ devices, only while playing or for 4 seconds after an input: the pages above dra
 builds the ARMv7-A object (`build/Echelon-sp16.clap`, glibc 2.13 symbols) and runs the host tests on it under
 qemu-arm. From 0.4.5 it also builds the same plug-in without its NEON path (`-DECHELON_NO_NEON`, never shipped), from
 0.4.6 one with its NEON paths compiled but none taken (`-DECHELON_NEON_FALLBACK`, as where the FPSCR does not round as
-NEON does), and runs the 122 fingerprint scenarios on all of them under qemu-arm as a Cortex-A9: every hash must match.
+NEON does), and runs the fingerprint scenarios (155 from 0.4.8) on all of them under qemu-arm as a Cortex-A9: every hash must match.
 A NEON coefficient off (7/181 for 7/180), the NEON residuals added as 0, or each corner given its neighbour lane's
 residuals each moves 14 of them; the unchanged copy moves none. Each of thirteen builds broken in 0.4.6's paths moves
 at least five: a residual constant off, one of its sums added for subtracted, its stores swapped, Strings' and Drone's
@@ -819,7 +938,16 @@ coefficient off each fail their check, a half-band coefficient off by 3e-5 fails
 jerk terms fails Organ at Spread 1, Character 0.5, C7 (−26.3 dB), and a state load that clears the half-band filter
 fails the new click limit (−29.1 dB). A folder with no carry into the next stretch, no look ahead past its end, one
 step of look ahead, or the carry taken after the look ahead fails the block-size checks of both passages, and so did
-the rework's first form, which placed each corner from the start of its stretch.
+the rework's first form, which placed each corner from the start of its stretch. 0.4.8's: each of 18 builds broken in
+Filter Style's row fails `make test`. Sixteen fail the unit or quality tests: Analog and Hot with no knee, the knee's
+fade over Resonance stretched to the top, Digital given a knee by Drive, no shelf, Drive not raising Resonance's
+saturation, the limiter scaled by Reso Comp's lift, no ceiling over the cutoff, Reso Comp switched instead of glided
+(or snapped to its value at every tick), the styled path not taken for F2's knee alone or for Reso Comp alone, the
+shelf's glide never ticked, Reso Comp's flag never set or never cleared, a knee left on the filters once Filter Style
+is back at rest, and the knee's flag stuck off. Two, the return's bound and its passband gain without Reso Comp's lift,
+pass those tests (the bound is a worst case the tests' loops do not reach) and move `reso-comp` and its block twins
+and three to eight of `random08-*` in the fingerprints. Inlining (`-fopt-info-inline-optimized`, against 0.4.7's
+tree): only the new code's decisions differ, but two old ones, both shown to move no hash on either build.
 
 ## Install
 

@@ -27,6 +27,15 @@ std::vector<std::string> order03()
     return names;
 }
 
+// The parameters of Echelon 0.4.8: all 75, Filter Style's row (ids 72-74) at the end.
+std::vector<std::string> order08()
+{
+    auto names = order03();
+    for (const char* n : { "Filter Style", "Filter Drive", "Reso Comp" })
+        names.push_back (n);
+    return names;
+}
+
 // A phrase that suits every preset: a held low note, a line over it with overlaps and a re-pressed key, a same-frame
 // pair, then rests long enough to hear the spring.
 std::vector<Event> phrase()
@@ -277,10 +286,85 @@ std::vector<Scenario> scenarios()
         s.events = { on (0, key), off (21120, key) };
         list.push_back (s);
     }
+    // 0.4.8, Filter Style, Filter Drive and Reso Comp. Analog on a resonant phrase; Hot with both filters resonant, the
+    // cutoff swept from the bottom to the top (the knee's ceiling and its fade by 16 kHz) and F1's Resonance through the
+    // top fifth (the knee's fade by Resonance); Digital's Drive on a self-oscillating filter, played into and let go;
+    // Hot driven on a low chord; Reso Comp on a Drone through the spring's return, moved, taken off and put back.
+    {
+        Scenario s;
+        s.name = "filter-analog";
+        s.values = { { "Model", 1 }, { "Filter Style", 1 }, { "F1 Cutoff", 0.5 }, { "F1 Resonance", 0.7 }, { "Mixer Drive", 0.3 } };
+        s.events = phrase();
+        s.seconds = 4.0;
+        list.push_back (s);
+    }
+    {
+        Scenario s;
+        s.name = "filter-hot";
+        s.values = { { "Model", 0 }, { "Filter Style", 2 }, { "F1 Cutoff", 0.2 }, { "F1 Resonance", 0.6 }, { "F2 Cutoff", 0.9 },
+                     { "F2 Resonance", 0.6 }, { "Env Mode", 1 } };
+        s.events = { on (0, 43) };
+        for (int i = 1; i <= 40; ++i)
+            s.events.push_back (param ((uint64_t) i * 3600, 13, 0.2 + 0.02 * i)); // to 1.0
+        for (int i = 1; i <= 10; ++i)
+            s.events.push_back (param (144000 + (uint64_t) i * 2400, 14, 0.75 + 0.025 * i)); // to 1.0
+        s.events.push_back (param (150000, 13, 0.55));
+        s.events.push_back (on (170000, 55));
+        s.seconds = 4.5;
+        list.push_back (s);
+    }
+    {
+        Scenario s;
+        s.name = "filter-drive-digital";
+        s.values = { { "Filter Drive", 1.0 }, { "Osc Level", 0.4 }, { "F1 Resonance", 0.95 }, { "F1 Cutoff", 0.55 }, { "Env Mode", 1 } };
+        s.events = { on (0, 48), param (48000, 73, 0.3), param (72000, 14, 0.85), off (96000, 48), on (120000, 60), param (140000, 73, 0.0) };
+        s.seconds = 4.0;
+        list.push_back (s);
+    }
+    {
+        Scenario s;
+        s.name = "filter-drive-hot";
+        s.values = { { "Play Mode", 1 }, { "Model", 2 }, { "Filter Style", 2 }, { "Filter Drive", 0.7 }, { "F1 Cutoff", 0.35 },
+                     { "F1 Resonance", 0.7 }, { "Mixer Drive", 0.6 } };
+        s.events = chord();
+        s.events.push_back (param (60000, 73, 1.0));
+        s.events.push_back (param (90000, 72, 1.0));
+        s.events.push_back (param (110000, 72, 0.0));
+        s.seconds = 4.0;
+        list.push_back (s);
+    }
+    {
+        Scenario s;
+        s.name = "reso-comp";
+        s.values = { { "Env Mode", 2 }, { "Model", 1 }, { "Reso Comp", 1.0 }, { "F1 Cutoff", 0.5 }, { "F1 Resonance", 0.8 },
+                     { "F2 Resonance", 0.6 }, { "F2 Cutoff", 0.7 }, { "Spring Mix", 0.5 }, { "Spring Return", 0.9 }, { "Spring Decay", 0.7 } };
+        s.events = { on (1000, 36), off (2000, 36), param (48000, 74, 0.5), param (72000, 74, 0.0), param (96007, 74, 1.0), param (120000, 14, 0.0),
+                     param (120000, 16, 0.0), param (144000, 14, 1.0), param (168000, 72, 2.0) };
+        silence (s.events, 200000, { 36 });
+        s.seconds = 4.5;
+        list.push_back (s);
+    }
+    // Random settings over all 75 parameters.
+    {
+        const auto names = order08();
+        for (uint32_t r = 0; r < 8; ++r)
+        {
+            Scenario s;
+            s.name = "random08-" + std::to_string (r);
+            s.values = randomValues (8000 + r, names);
+            s.values.push_back ({ "Output", 0.5 });
+            s.seconds = 3.0, s.bpm = 128.0;
+            s.events = { on (11, 48), on (6007, 55, 0.6), off (24000, 48), on (30011, 60), param (40009, 13, 0.3), off (60000, 55),
+                         param (70001, 72, (double) (r % 3)), param (70001, 73, 0.125 * r), on (70001, 52), param (81003, 74, 1.0 - 0.125 * r),
+                         param (90007, 14, 0.1 * r), off (100003, 60), off (110000, 52), on (121000, 45) };
+            list.push_back (s);
+        }
+    }
     // Other block sizes (each the same sound as its 128-frame twin) and other rates. (A host tells its transport once a
     // block, so a scenario whose song stops, jumps or wavers sounds where each block size hears it: none is twinned.)
     for (const char* base : { "random-0", "drone-latch", "preset-reed-chord", "self-oscillation", "return-runaway", "seq-song", "seq-free",
-                              "random03-0", "preset-metal-steps", "sound-off-replay", "fold-corner-tie", "fold-corner-step" })
+                              "random03-0", "preset-metal-steps", "sound-off-replay", "fold-corner-tie", "fold-corner-step", "filter-hot",
+                              "filter-drive-digital", "reso-comp", "random08-0", "random08-1" })
         for (uint32_t block : { 1u, 37u, 64u, 4096u })
         {
             Scenario s = *std::find_if (list.begin(), list.end(), [base] (const Scenario& x) { return x.name == base; });

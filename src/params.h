@@ -1,6 +1,7 @@
 // Echelon's parameters: one table for the CLAP side (names, ranges, text) and the engine (what a knob means).
 // Ids follow the v1 contract in ../Plans/echelon-synth-plan.md ("v1 Parameter Contract"): id = the row's place in that
 // table, 72 in all, every one exposed since 0.3.0 (0.1.0 and 0.2.0 exposed 63, without the sequencer's ids 39-47).
+// 0.4.8 adds a row after them, ids 72-74: Filter Style, Filter Drive and Reso Comp.
 // Ids are fixed forever once released: a saved project keeps its values by id.
 #pragma once
 
@@ -12,7 +13,7 @@
 #include <strings.h>
 
 #ifndef ECHELON_VERSION
-#define ECHELON_VERSION "0.4.7"
+#define ECHELON_VERSION "0.4.8"
 #endif
 
 namespace echelon
@@ -45,13 +46,14 @@ enum : uint32_t
     step6Pitch, step6Gate, step6Velocity,
     step7Pitch, step7Gate, step7Velocity,
     step8Pitch, step8Gate, step8Velocity,
+    filterStyle, filterDrive, resoComp,                  // 17 Filter Style (0.4.8)
     count
 };
 constexpr uint32_t stepPitch (int s) { return step1Pitch + 3u * (uint32_t) s; }
 constexpr uint32_t stepGate (int s) { return step1Gate + 3u * (uint32_t) s; }
 constexpr uint32_t stepVelocity (int s) { return step1Velocity + 3u * (uint32_t) s; }
 } // namespace ParamId
-static_assert (ParamId::count == 72, "the v1 contract has 72 ids");
+static_assert (ParamId::count == 75, "the v1 contract's 72 ids, then 0.4.8's Filter Style row");
 
 enum class Kind : uint8_t { continuous, integer, choice };
 // How a value reads.
@@ -124,6 +126,8 @@ enum class PlayMode : uint8_t { mono, chord, sequence };
 inline const char* const modelChoices[] = { "Organ", "Strings", "Drone", "Reed", "Metal", "Chiptune", "Grain", "Noise" };
 enum class Model : uint8_t { organ, strings, drone, reed, metal, chiptune, grain, noise };
 inline const char* const f1ModeChoices[] = { "LP", "HP" };
+// Filter Style: Digital is the clean filter of 0.4.7 and before; Analog and Hot saturate inside both filters.
+inline const char* const filterStyleChoices[] = { "Digital", "Analog", "Hot" };
 inline const char* const envModeChoices[] = { "AD", "AR", "Drone" };
 enum class EnvMode : uint8_t { ad, ar, drone };
 inline const char* const chordRetrigChoices[] = { "Single", "Multi" };
@@ -268,6 +272,10 @@ inline constexpr Param paramTable[] = {
     // The eight steps: pitches 0, 2, 4, 5, 7, 9, 11 and 12 semitones over the root, so key plates 1, 3 and 5 make a
     // major triad on the first visit (the plan, "First sound on an empty track").
     STEP (1, 0.0f), STEP (2, 2.0f), STEP (3, 4.0f), STEP (4, 5.0f), STEP (5, 7.0f), STEP (6, 9.0f), STEP (7, 11.0f), STEP (8, 12.0f),
+    // 0.4.8: how the two filters behave. The defaults are 0.4.7's filters, so a state saved before loads the same.
+    CHOICE (filterStyle, "Filter Style", "Filter Style", filterStyleChoices, 0.0f),
+    CONT (filterDrive, "Filter Drive", "Filter Style", 0.0f, 1.0f, 0.0f, percent),
+    CONT (resoComp, "Reso Comp", "Filter Style", 0.0f, 1.0f, 0.0f, percent),
 };
 #undef CONT
 #undef INT
@@ -276,7 +284,7 @@ inline constexpr Param paramTable[] = {
 
 constexpr uint32_t paramCount = sizeof (paramTable) / sizeof (paramTable[0]);
 static_assert (paramCount % 3 == 0, "hdslaveOS lists parameters in rows of three");
-static_assert (paramCount == ParamId::count, "every id of the v1 contract: 16 groups and 8 step triples");
+static_assert (paramCount == ParamId::count, "every id: the v1 contract's 16 groups and 8 step triples, then Filter Style");
 constexpr bool idsInOrder()
 {
     for (uint32_t i = 0; i < paramCount; ++i)

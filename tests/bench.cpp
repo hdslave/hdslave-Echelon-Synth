@@ -7,7 +7,8 @@
 // Modes: hot-<model>-<mono|chord> for each of the eight models (everything busy: eight strands or eight held notes,
 // both resonances high, Spring Return and Mix up, every modulation moving, a retrigger every quarter second), each
 // also as hot-<model>-<mono|chord>-feedback (both resonances and Spring Return at their tops: the filters sustain
-// themselves and the loop runs away); hot-sequence (the hot Organ patch played by the sequencer on the song's clock in
+// themselves and the loop runs away), -analog (Filter Style on Analog) and -hotdrive (Hot, Filter Drive and Reso Comp at
+// their tops; 0.4.8); hot-sequence (the hot Organ patch played by the sequencer on the song's clock in
 // 32nd notes, every step Both); typical (an Organ line at Init's settings); stopped (nothing sounding, the transport
 // stopped).
 #include "../src/echelon.cpp"
@@ -59,6 +60,11 @@ std::vector<Ev> patch (const std::string& mode, double seconds, double rate, boo
         // -feedback: both filters past their self-oscillation points and the return over unity (L2's dearest path).
         if (mode.find ("-feedback") != std::string::npos)
             p (f1Resonance, 1.0), p (f2Resonance, 1.0), p (springReturn, 1.0);
+        // 0.4.8: -analog, Filter Style on Analog; -hotdrive, Hot with all of Filter Drive and Reso Comp (the dearest).
+        if (mode.find ("-analog") != std::string::npos)
+            p (filterStyle, 1);
+        if (mode.find ("-hotdrive") != std::string::npos)
+            p (filterStyle, 2), p (filterDrive, 1.0), p (resoComp, 1.0);
         if (sequence)
         {
             p (playMode, 2), p (seqRun, 1), p (clockDiv, 7), p (swing, 0.6), p (chance, 0.9), p (quantize, 2), p (direction, 2);

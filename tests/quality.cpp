@@ -1,7 +1,7 @@
 // Echelon's sound quality, measured (nothing here is judged by ear): aliasing, the top of the band, clicks, zipper noise
 // and DC.
 //   quality            every table
-//   quality alias      one table: alias | top | clicks | zipper | dc ("quality alias 'Drone Reed'": those models only)
+//   quality alias      one table: alias | top | style | clicks | zipper | dc ("quality alias 'Drone Reed'": those models only)
 //   quality check      the limits make test holds the fixes to (below)
 // Aliasing: each patch is played at 48 kHz and again at 192 kHz, a reference whose own aliasing lands far above the
 // audible band. Both are measured over the same span of a held note with the same bin width (0.73 Hz), and what the
@@ -234,6 +234,39 @@ void topTable()
             }
 }
 
+// 0.4.8: Filter Style's saturation where its ceiling bites (engine.h, kneeAt): F1 at Resonance 60 %, Spread and
+// Character 50 %, each style and Hot with all of Filter Drive.
+struct StyleCase
+{
+    const char* name;
+    int model, key;
+    float cutoff;
+};
+
+const StyleCase styleCases[] = {
+    { "Chiptune C3, F1 1.8 kHz", 5, 48, 0.65f },
+    { "Organ C3, F1 2.5 kHz", 0, 48, 0.7f },
+    { "Strings C5, F1 3.6 kHz", 1, 72, 0.75f },
+    { "Chiptune C7, F1 3.6 kHz", 5, 96, 0.75f },
+    { "Organ C5, F1 5 kHz", 0, 72, 0.8f },
+};
+
+Alias styleAliasing (const StyleCase& c, float style, float drive)
+{
+    return aliasing ({ { ParamId::model, (float) c.model }, { ParamId::spread, 0.5f }, { ParamId::character, 0.5f }, { ParamId::springMix, 0.0f },
+                       { ParamId::f1Cutoff, c.cutoff }, { ParamId::f1Resonance, 0.6f }, { ParamId::filterStyle, style }, { ParamId::filterDrive, drive } },
+                     c.key);
+}
+
+void styleTable()
+{
+    std::printf ("FILTER STYLE ALIASING (dB of the 20 Hz-20 kHz power; F1 Resonance 0.6, Spread and Character 0.5)\n");
+    std::printf ("%-26s %8s %8s %8s %8s\n", "case", "Digital", "Analog", "Hot", "Hot D1");
+    for (const auto& c : styleCases)
+        std::printf ("%-26s %8.1f %8.1f %8.1f %8.1f\n", c.name, styleAliasing (c, 0.0f, 0.0f).all, styleAliasing (c, 1.0f, 0.0f).all,
+                     styleAliasing (c, 2.0f, 0.0f).all, styleAliasing (c, 2.0f, 1.0f).all);
+}
+
 struct Case
 {
     const char* name;
@@ -280,6 +313,19 @@ std::vector<Case> clickCases()
         { "Output 0.7 to 0.2 at once", {}, { on (0.0, 48), set (0.5, ParamId::output, 0.2f) } },
         { "  (Mixer Drive 1 from the start: its own highs)", { { ParamId::mixerDrive, 1.0f } }, { on (0.0, 48) } },
         { "Mixer Drive 0 to 1 at once", {}, { on (0.0, 48), set (0.5, ParamId::mixerDrive, 1.0f) } },
+        // 0.4.8: Filter Style's row on a saw (Strings) through a resonant F1.
+        { "  (Strings, F1 630 Hz Res 0.7, Hot Drive 1 from the start: its own highs)",
+          { { ParamId::model, 1.0f }, { ParamId::f1Cutoff, 0.5f }, { ParamId::f1Resonance, 0.7f }, { ParamId::filterStyle, 2.0f }, { ParamId::filterDrive, 1.0f } },
+          { on (0.0, 48) } },
+        { "Filter Style Digital to Hot at once, Strings, Res 0.7", { { ParamId::model, 1.0f }, { ParamId::f1Cutoff, 0.5f }, { ParamId::f1Resonance, 0.7f } },
+          { on (0.0, 48), set (0.5, ParamId::filterStyle, 2.0f) } },
+        { "Filter Drive 0 to 1 at once, Hot, Strings, Res 0.7",
+          { { ParamId::model, 1.0f }, { ParamId::f1Cutoff, 0.5f }, { ParamId::f1Resonance, 0.7f }, { ParamId::filterStyle, 2.0f } },
+          { on (0.0, 48), set (0.5, ParamId::filterDrive, 1.0f) } },
+        { "Reso Comp 0 to 1 at once, Res 0.8", { { ParamId::f1Cutoff, 0.5f }, { ParamId::f1Resonance, 0.8f } },
+          { on (0.0, 48), set (0.5, ParamId::resoComp, 1.0f) } },
+        { "Reso Comp 1 to 0 at once, Res 0.8", { { ParamId::f1Cutoff, 0.5f }, { ParamId::f1Resonance, 0.8f }, { ParamId::resoComp, 1.0f } },
+          { on (0.0, 48), set (0.5, ParamId::resoComp, 0.0f) } },
     };
     for (auto& c : cases)
         if (std::string (c.name).find ("from silence") != std::string::npos)
@@ -325,6 +371,9 @@ std::vector<Sweep> zipperSweeps()
         { "Spread 0 to 0.15", ParamId::spread, 0.0f, 0.15f, {} },
         { "Spring Mix 0 to 1 (Return 0)", ParamId::springMix, 0.0f, 1.0f, {} },
         { "Key Track 0 to 1, F1 0.4", ParamId::keyTrack, 0.0f, 1.0f, { { ParamId::f1Cutoff, 0.4f } } },
+        { "Filter Drive 0 to 1, Hot, F1 0.5 Res 0.7", ParamId::filterDrive, 0.0f, 1.0f,
+          { { ParamId::filterStyle, 2.0f }, { ParamId::f1Cutoff, 0.5f }, { ParamId::f1Resonance, 0.7f } } },
+        { "Reso Comp 0 to 1, F1 0.5 Res 0.8", ParamId::resoComp, 0.0f, 1.0f, { { ParamId::f1Cutoff, 0.5f }, { ParamId::f1Resonance, 0.8f } } },
     };
 }
 
@@ -439,6 +488,14 @@ int check()
     zipper ("F1 Cutoff 1 to 0.2", 6.0);                         // 22.1
     zipper ("F2 Cutoff 1 to 0.2", 6.0);                         // 22.1
     zipper ("Mixer Drive 0 to 1", 6.0);                         // 22.3
+    // 0.4.8: Filter Style's row, switched or swept while a note sounds (measured: -56.1 under Hot's own highs at -50.3,
+    // -47.7, -80.7, -73.8; the sweeps 0.1 and 0.0). Reso Comp glides: taken at once it was the step it makes.
+    click ("Filter Style Digital to Hot at once, Strings, Res 0.7", -50.0);
+    click ("Filter Drive 0 to 1 at once, Hot, Strings, Res 0.7", -42.0);
+    click ("Reso Comp 0 to 1 at once, Res 0.8", -65.0);
+    click ("Reso Comp 1 to 0 at once, Res 0.8", -65.0);
+    zipper ("Filter Drive 0 to 1, Hot, F1 0.5 Res 0.7", 6.0);
+    zipper ("Reso Comp 0 to 1, F1 0.5 Res 0.8", 6.0);
     for (float c : { 0.0f, 0.5f, 1.0f })                        // -32.0, -22.1, -22.2
         expect ("DC, Noise at Character " + std::to_string (c).substr (0, 3), dcDb (7, c), -45.0);
     auto alias = [&] (const char* name, int model, float spread, float c, int key, bool low, double limit) {
@@ -459,6 +516,18 @@ int check()
     alias ("Strings Character 1 C5", 1, 0.0f, 1.0f, 72, false, -65.0);          // 0.4.3 -25.1, 0.4.4 -78.5
     alias ("Strings Spread 1 Character 0.5 C7", 1, 1.0f, 0.5f, 96, false, -45.0); // 0.4.3 -2.8
     alias ("Drone Spread 1 Character 1 C7", 2, 1.0f, 1.0f, 96, false, -60.0);   // 0.4.3 -4.7
+    // 0.4.8: Filter Style's saturation held under its ceiling (engine.h, kneeAt), at its strongest: Hot with all of Filter
+    // Drive, Resonance 60 %, the cutoff where the ceiling bites. The figures beside are Hot's and Analog's own knees
+    // without the ceiling (Hot Drive 1 is four times Hot's).
+    auto styleAlias = [&] (int i, float style, float drive, double limit) {
+        const StyleCase& c = styleCases[i];
+        expect (std::string ("aliasing, ") + (style == 1.0f ? "Analog, " : "Hot Drive 1, ") + c.name, styleAliasing (c, style, drive).all, limit);
+    };
+    styleAlias (0, 2.0f, 1.0f, -60.0); // Hot -24.8
+    styleAlias (1, 2.0f, 1.0f, -60.0); // Hot -30.6
+    styleAlias (2, 2.0f, 1.0f, -60.0); // Hot driven twice as hard -56.8
+    styleAlias (3, 2.0f, 1.0f, -58.0); // the linear filter -59.7; Hot twice as hard -21.5
+    styleAlias (4, 1.0f, 0.0f, -60.0); // -52.0
     // ... and as bright as the reference at the top of the band (0.4.3 smoothed it off at Character 0).
     auto top = [&] (const char* name, int model, float spread, int key, double limit) {
         const double d = topEndDb ({ { ParamId::model, (float) model }, { ParamId::spread, spread }, { ParamId::character, 0.0f }, { ParamId::springMix, 0.0f } }, key);
@@ -480,6 +549,8 @@ int main (int argc, char** argv)
         aliasTable (argc > 2 ? argv[2] : ""); // quality alias [MODELS]: only the models named, e.g. "Drone Reed"
     if (only.empty() || only == "top")
         topTable();
+    if (only.empty() || only == "style")
+        styleTable();
     if (only.empty() || only == "clicks")
         clickTable();
     if (only.empty() || only == "zipper")

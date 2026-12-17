@@ -45,7 +45,7 @@ constexpr uint32_t playMode = 0, model = 1, tune = 2, spread = 3, character = 4,
                    lfoToF2 = 29, lfoToSpread = 30, lfoToCharacter = 31, envToSpread = 32, springMix = 33, springReturn = 34,
                    springWidth = 35, springTone = 36, springDecay = 37, output = 38, seqRun = 39, seqRate = 40, clockDiv = 41,
                    seqSync = 42, swing = 43, chance = 44, length = 45, direction = 46, quantize = 47, step1Pitch = 48, step1Gate = 49,
-                   step8Velocity = 71;
+                   step8Velocity = 71, filterStyle = 72, filterDrive = 73, resoComp = 74;
 }
 
 std::vector<float> L, R;
@@ -94,7 +94,7 @@ void testParams()
     Host host;
     Instance p (library, &host.clap);
     const uint32_t n = p.params->count (p.plugin);
-    check (n == 72, "72 parameters (%u)", n);
+    check (n == 75, "75 parameters (%u)", n);
     check (n % 3 == 0, "rows of three");
     std::set<clap_id> seen;
     for (uint32_t i = 0; i < n; ++i)
@@ -171,11 +171,11 @@ void testState()
     clearOut();
     a.render (256, 128, { param (0, id::f1Cutoff, 0.37), param (0, id::model, 3), param (0, id::step1Pitch, -7.25) }, L, R);
     const auto bytes = a.save();
-    check (bytes.size() == 12 + 72 * 8 && std::memcmp (bytes.data(), "ECHL", 4) == 0, "ECHL, version, count, 72 pairs (%zu bytes)", bytes.size());
+    check (bytes.size() == 12 + 75 * 8 && std::memcmp (bytes.data(), "ECHL", 4) == 0, "ECHL, version, count, 75 pairs (%zu bytes)", bytes.size());
     // The bytes themselves, the same on every target (this test runs on AArch64 and, under qemu, on the SP-16's ARMv7):
     // the tag, version 1, the count, then each id and value as little-endian 32-bit words in the contract's order.
-    bool layout = bytes.size() == 12 + 72 * 8 && bytes[4] == 1 && bytes[5] == 0 && bytes[8] == 72 && bytes[9] == 0;
-    for (uint32_t i = 0; layout && i < 72; ++i)
+    bool layout = bytes.size() == 12 + 75 * 8 && bytes[4] == 1 && bytes[5] == 0 && bytes[8] == 75 && bytes[9] == 0;
+    for (uint32_t i = 0; layout && i < 75; ++i)
     {
         const uint8_t* at = bytes.data() + 12 + 8 * i;
         uint32_t pid = 0, bits = 0;
@@ -187,8 +187,8 @@ void testState()
         a.params->get_value (a.plugin, pid, &now);
         layout = pid == i && (double) v == now;
     }
-    check (layout, "the bytes: ECHL, 1, 72, then (id, value) little-endian in order");
-    check (fnv (0xcbf29ce484222325ull, bytes.data(), bytes.size()) == 0xe8389e4d636c7fd3ull, "the same bytes on every target (%016llx)",
+    check (layout, "the bytes: ECHL, 1, 75, then (id, value) little-endian in order");
+    check (fnv (0xcbf29ce484222325ull, bytes.data(), bytes.size()) == 0xe502c907d123a693ull, "the same bytes on every target (%016llx)",
            (unsigned long long) fnv (0xcbf29ce484222325ull, bytes.data(), bytes.size()));
     Instance b (library, &host.clap);
     check (b.load (bytes), "loads");
@@ -213,6 +213,18 @@ void testState()
     }
     check (b.load (partial), "a state of two values loads");
     check (b.value ("F2 Cutoff") == 0.25 && b.value ("F1 Cutoff") == 1.0 && b.value ("Model") == 0.0, "the rest at defaults");
+    // A 0.4.7 state (its 72 pairs, before Filter Style's row) loads with the row at its defaults, 0.4.7's filter: into
+    // an instance turned to Hot, Drive and Reso Comp first.
+    auto old = std::vector<uint8_t> (bytes.begin(), bytes.begin() + 12 + 72 * 8);
+    old[8] = 72;
+    Instance c (library, &host.clap);
+    c.activate();
+    c.render (256, 16, { param (0, id::filterStyle, 2), param (0, id::filterDrive, 0.6), param (0, id::resoComp, 0.4) }, L, R);
+    check (c.load (old), "a 0.4.7 state (72 pairs) loads");
+    check (c.value ("Filter Style") == 0.0 && c.value ("Filter Drive") == 0.0 && c.value ("Reso Comp") == 0.0 && c.value ("Model") == 3.0
+               && c.value ("F1 Cutoff") == a.value ("F1 Cutoff"),
+           "its values, and Filter Style, Filter Drive and Reso Comp at Digital, 0, 0 (%g %g %g)", c.value ("Filter Style"),
+           c.value ("Filter Drive"), c.value ("Reso Comp"));
 }
 
 void testPresets()
@@ -753,6 +765,14 @@ void testScreen (const std::string& folder)
         expect (pages[i], names[i]);
         partialIsWhole (names[i]);
         shot (names[i]);
+        if (std::strcmp (names[i], "filter") == 0) // 0.4.8: Filter Style's row under the two filters
+        {
+            check (in (MELODEE_SCREEN_WHEEL, 6), "the FILTER cursor to Filter Style");
+            expect ({ id::filterStyle, id::filterDrive, id::resoComp }, "FILTER at Filter Style");
+            partialIsWhole ("filter at Filter Style");
+            shot ("filter-style");
+            check (in (MELODEE_SCREEN_WHEEL, -6), "and back to F1 Mode");
+        }
     }
     check (! in (MELODEE_SCREEN_STEP, 1), "Plus stops at SEQ");
     check (in (MELODEE_SCREEN_WHEEL, 8), "the SEQ cursor to Quantize");
@@ -1199,7 +1219,7 @@ void testSp16 (const std::string& folder)
                && ext->selector_push,
            "org.sixteen.screen/2, every call");
     check (v1 != nullptr && v1->render && v1->knobs, "org.sixteen.screen/1 beside it");
-    check (remote != nullptr && remote->count (a.plugin) == 11, "eleven encoder pages");
+    check (remote != nullptr && remote->count (a.plugin) == 12, "twelve encoder pages");
     if (ext == nullptr || v1 == nullptr || remote == nullptr)
         return;
     {
@@ -1331,9 +1351,9 @@ void testSp16 (const std::string& folder)
         const std::vector<clap_id> want { a.id ("Spread"), a.id ("Character"), a.id ("F1 Cutoff"), a.id ("F2 Cutoff"),
                                           a.id ("Spring Return"), a.id ("Perc Level"), a.id ("F1 Resonance"), a.id ("Spring Mix") };
         check (std::equal (want.begin(), want.end(), p0.param_ids) && std::strcmp (p0.page_name, "PERFORM") == 0, "page 0: PERFORM's eight");
-        check (page (11).page_id == 0xdead, "no twelfth page");
+        check (page (12).page_id == 0xdead, "no thirteenth page");
         int wrong = 0;
-        for (uint32_t i = 0; i < 11; ++i)
+        for (uint32_t i = 0; i < 12; ++i)
         {
             const auto p = page (i);
             wrong += p.page_id != i;
@@ -1512,7 +1532,7 @@ void testSp16 (const std::string& folder)
     {
         tap (232 + 3 * 79 + 30, 20);
         check (host.suggested == 3, "SOUND: VOICE on the encoders (page 3)");
-        tap (8 + 50, 44 + 45 + 20); // bank 3, FILTERS
+        tap (8 + 50, 44 + 36 + 16); // bank 3, FILTERS
         const auto p5 = page (5);
         check (host.suggested == 5 && p5.param_ids[0] == a.id ("F1 Mode") && p5.param_ids[5] == a.id ("Key Track") && p5.param_ids[6] == invalid,
                "FILTERS: page 5, F1 Mode to Key Track");
@@ -1523,6 +1543,18 @@ void testSp16 (const std::string& folder)
         char name[SIXTEEN_SCREEN_V1_TAB_NAME_SIZE];
         check (v1->knobs (a.plugin, ids, name) && ids[0] == a.id ("Env Mode") && std::strcmp (name, "ECHELON - ENVELOPE") == 0,
                "version 1's knobs: the bank in view (%s)", name);
+        // 0.4.8: the ninth bank, FILTER STYLE, in the fifth row's left place; SELECT stops there.
+        check (tap (8 + 50, 44 + 4 * 36 + 16), "the ninth bank takes a tap");
+        const auto p11 = page (11);
+        const std::vector<clap_id> style { a.id ("Filter Style"), a.id ("Filter Drive"), a.id ("Reso Comp"),
+                                           a.id ("Mixer Drive"), a.id ("F1 Resonance"), a.id ("F2 Resonance") };
+        check (host.suggested == 11 && std::equal (style.begin(), style.end(), p11.param_ids) && p11.param_ids[6] == invalid
+                   && std::strcmp (p11.page_name, "FILTER STYLE") == 0,
+               "FILTER STYLE: page 11, Filter Style, Filter Drive, Reso Comp, Mixer Drive and the two Resonances (%s)", p11.page_name);
+        check (! ext->selector_turn (a.plugin, 1) || host.suggested == 11, "SELECT past the last bank stays on it");
+        partialIsWhole ("SOUND, FILTER STYLE");
+        shot ("sound-filter-style");
+        tap (8 + 50, 44 + 36 + 16); // back to FILTERS, as the tests after this one left it
     }
 
     // Sequence: the step strip under the strands, PREVIEW plays the sequence on its own clock.
