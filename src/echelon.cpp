@@ -442,6 +442,8 @@ struct LoadHook { void (*point) (const clap_host* host, int step); };
 #define LOAD_POINT(p, step) do {} while (0)
 #endif
 
+void queueEvent (Plugin& p, uint16_t type, uint32_t id, float value = 0.0f); // fwd: setAll closes a drag's gestures
+
 // Every value at once, from the main thread (a state or a preset loaded).
 void setAll (Plugin& p, const float* values)
 {
@@ -461,6 +463,16 @@ void setAll (Plugin& p, const float* values)
     p.mainChanged.store (true, std::memory_order_release);
     // A load cancels what the page pressed and has not played yet, and its copy's Undo (the plan, "Navigation").
     p.presses.store (0, std::memory_order_relaxed);
+    // Queued page reports are pre-load snapshots: drop them, or the next block tells the host the stale
+    // values over the loaded ones (engine already holds the load). An XY gesture the host has seen still
+    // gets its END (freshly queued), so no gesture is left unpaired.
+    p.queueRead.store (p.queueWrite.load (std::memory_order_relaxed), std::memory_order_release);
+    if (p.dragOpen)
+    {
+        queueEvent (p, CLAP_EVENT_PARAM_GESTURE_END, ScreenSp16::dragX);
+        queueEvent (p, CLAP_EVENT_PARAM_GESTURE_END, ScreenSp16::dragY);
+        p.dragOpen = p.dragDeferred = false;
+    }
     p.screen.loaded();
     p.screen16.loaded();
     if (! p.active) // not processing: the engine takes them now, settled; otherwise at the next block
@@ -798,7 +810,10 @@ clap_process_status pluginProcess (const clap_plugin* plugin, const clap_process
     auto& p = of (plugin);
     FlushDenormals flush;
     const uint32_t frames = process->frames_count;
-    if (process->audio_outputs_count < 1 || process->audio_outputs[0].channel_count < 1)
+    if (process->audio_outputs_count < 1 || process->audio_outputs == nullptr
+        || process->audio_outputs[0].channel_count < 1 || process->audio_outputs[0].data32 == nullptr
+        || process->audio_outputs[0].data32[0] == nullptr
+        || (process->audio_outputs[0].channel_count > 1 && process->audio_outputs[0].data32[1] == nullptr))
         return CLAP_PROCESS_ERROR;
     float* left = process->audio_outputs[0].data32[0];
     float* right = process->audio_outputs[0].channel_count > 1 ? process->audio_outputs[0].data32[1] : nullptr;
@@ -1000,7 +1015,7 @@ uint32_t queueRoom (const Plugin& p)
 {
     return Plugin::queueSize - (p.queueWrite.load (std::memory_order_relaxed) - p.queueRead.load (std::memory_order_acquire));
 }
-void queueEvent (Plugin& p, uint16_t type, uint32_t id, float value = 0.0f)
+void queueEvent (Plugin& p, uint16_t type, uint32_t id, float value)
 {
     const uint32_t w = p.queueWrite.load (std::memory_order_relaxed);
     p.queue[w % Plugin::queueSize] = { type, id, value };
