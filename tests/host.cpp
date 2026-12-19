@@ -270,7 +270,7 @@ void testPresets()
     r.add_extra_info = [] (const clap_preset_discovery_metadata_receiver*, const char*, const char*) {};
     provider->get_metadata (provider, CLAP_PRESET_DISCOVERY_LOCATION_PLUGIN, nullptr, &r);
     provider->destroy (provider);
-    check (got.keys.size() == 12, "twelve presets (%zu)", got.keys.size());
+    check (got.keys.size() == 13, "thirteen presets (%zu)", got.keys.size());
     Host host;
     for (const auto& key : got.keys)
     {

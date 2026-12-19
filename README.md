@@ -1,5 +1,7 @@
 # hdslave Echelon
 
+**Current release 0.4.10**. Wire Strike adds a sustained metallic FM hit.
+
 > **Work in progress: Phase 3's two pages are built.** 0.4.0 added the MPC Sample's page and the SP-16's to 0.3.0's
 > engine (all eight models, the eight-step sequencer, the four lineage changes); 0.4.1 gives the MPC page a way to
 > Copy, Paste, Undo and Ping without Shift+Push. 0.4.2 cleans the sound where it measured dirty: clicks when a switch
@@ -131,9 +133,12 @@ draws it (its prose gives the other order; the plan follows the diagram).
   the pitches too.
 - **MIDI**: notes from the CLAP and MIDI dialects, pitch bend ±2 semitones, the mod wheel, CC 120, 121 and 123. In
   Sequence a note auditions a step instead (below).
-- **Presets** (12): Init, Folded Stack, Metal Rhythm, Reed Chord, Step CV Sweep, Spring Drone, Noise Comb, and 0.3.0's
+- **Presets** (13): Init, Folded Stack, Metal Rhythm, Reed Chord, Step CV Sweep, Spring Drone, Noise Comb, and 0.3.0's
   Folded Strings, Drone Fifths, Chip Sequence (a swung minor-pentatonic Chiptune line in sixteenths), Grain Cloud and
-  Metal Steps (Perc-only hits with Both on the accents). A preset restores the sound and its pattern together.
+  Metal Steps (Perc-only hits with Both on the accents). **Wire Strike** adds a dry Metal hit. Play C3 (MIDI 48)
+  for the reference register. The low thump and FM stack share a slower onset than Metal Rhythm, with very little
+  spring behind them. The envelope and band levels were fitted to one recorded metallic percussion hit. Every
+  hit comes from the oscillators and percussion circuit. A preset restores the sound and its pattern together.
 
 ### The sequencer (0.3.0)
 
@@ -843,7 +848,7 @@ devices, only while playing or for 4 seconds after an input: the pages above dra
   notes and on-on-off, the host's silence storm, loads taken whole or not at all, settings sent with a note, the
   feedback (dies away up to 75 %, runs away and holds past it, silent after CC 120), Width, pitch at 44.1/48/96 kHz,
   the tail; all 75 parameters at their fixed ids and their texts, the state (75 pairs; a 0.4.7 state of 72 pairs
-  loads, with Filter Style's row at Digital, 0 and 0) and twelve presets; the
+  loads, with Filter Style's row at Digital, 0 and 0) and thirteen presets; the
   sequence through the process call alike at blocks 1/37/64/128/4096 on both clocks, its own clock asking for every
   block (and none on the host's clock stopped), a flush that starts it asking too, a CC storm.
   The two pages (0.4.0), each through its own extension as its host calls it (0.4.8: the FILTER page's cursor to
@@ -856,7 +861,7 @@ devices, only while playing or for 4 seconds after an input: the pages above dra
   page's ways in without Shift+Push (0.4.1): PING past ENV rings the spring and moves no chip; the MENU stop (where
   the wheel stops and turns back, K1–K3 on step 8), Copy and Paste armed for one Push and silent, the next Push an
   audition again, Undo Paste, an empty Undo that does nothing, CANCEL and another page letting go of an armed Push.
-- `tests/fingerprint.cpp`: 155 scenarios hashed to the bit against `tests/fingerprint.txt`; each block-size twin must
+- `tests/fingerprint.cpp`: 156 scenarios hashed to the bit against `tests/fingerprint.txt`; each block-size twin must
   match its 128-frame scenario. 0.4.6 added five and 0.4.7 ten, each with the previous version's hashes (below).
   0.4.8 added 33 and moved none of the 122 before them, on the MPC build or the SP-16's (against 0.4.7's own ARM
   build): Analog on a resonant phrase; Hot with both filters resonant, the cutoff swept bottom to top and F1's

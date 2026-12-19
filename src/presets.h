@@ -124,6 +124,14 @@ constexpr PresetValue metalSteps[] = {
     { step1Velocity, 1.0f }, { step3Velocity, 0.7f }, { step4Velocity, 0.5f }, { step5Velocity, 0.8f },
     { step6Velocity, 0.6f }, { step8Velocity, 0.9f },
 };
+
+// Let the thump fall under the FM tone as the envelope opens, then close both together.
+constexpr PresetValue wireStrike[] = {
+    { model, 4.0f }, { spread, 0.617f }, { character, 0.134f }, { envMode, 0.0f }, { attack, 0.456f },
+    { decayRelease, 0.411f }, { percLevel, 0.621f }, { percTone, 0.653f }, { percDecay, 0.679f }, { percPitch, -18.0f },
+    { f1Cutoff, 0.694f }, { f1Resonance, 0.463f }, { envToF1, 0.491f }, { f2Cutoff, 0.826f }, { envToCharacter, 0.031f },
+    { springMix, 0.035f }, { springReturn, 0.15f }, { output, 0.71f },
+};
 } // namespace presetValues
 
 #define PRESET(name, key, values) { name, key, presetValues::values, (uint32_t) (sizeof (presetValues::values) / sizeof (PresetValue)) }
@@ -140,6 +148,7 @@ inline constexpr Preset presetTable[] = {
     PRESET ("Chip Sequence", "chip-sequence", chipSequence),
     PRESET ("Grain Cloud", "grain-cloud", grainCloud),
     PRESET ("Metal Steps", "metal-steps", metalSteps),
+    PRESET ("Wire Strike", "wire-strike", wireStrike),
 };
 #undef PRESET
 constexpr uint32_t presetCount = sizeof (presetTable) / sizeof (presetTable[0]);

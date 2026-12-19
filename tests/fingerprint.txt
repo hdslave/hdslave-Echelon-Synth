@@ -10,6 +10,7 @@ preset-drone-fifths 503e2627dd5db609
 preset-chip-sequence fecf719a40cf94a7
 preset-grain-cloud 1e21ba790f3d0808
 preset-metal-steps 4a078ff6dcf4117c
+preset-wire-strike d67ea0f0310e5f25
 model-organ-mono bb8fd487189ce3ce
 model-organ-chord a2d36b1bc8b6d29d
 model-strings-mono 94e0a9e7b851b84d

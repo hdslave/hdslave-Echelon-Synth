@@ -60,7 +60,7 @@ std::vector<Scenario> scenarios()
 {
     std::vector<Scenario> list;
     for (const char* key : { "init", "folded-stack", "metal-rhythm", "reed-chord", "step-cv-sweep", "spring-drone", "noise-comb",
-                             "folded-strings", "drone-fifths", "chip-sequence", "grain-cloud", "metal-steps" })
+                             "folded-strings", "drone-fifths", "chip-sequence", "grain-cloud", "metal-steps", "wire-strike" })
     {
         Scenario s;
         s.name = std::string ("preset-") + key;
