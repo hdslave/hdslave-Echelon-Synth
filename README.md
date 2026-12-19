@@ -1,5 +1,7 @@
 # hdslave Echelon
 
+**Downloads** · [SP-16 0.4.10](https://github.com/hdslave/hdslave-Echelon-Synth/releases/download/sp16-v0.4.10/Echelon-0.4.10-SP-16.zip) · [MPC Sample 0.4.10](https://github.com/hdslave/hdslave-Echelon-Synth/releases/download/v0.4.10/hdslave-Echelon-MPC-Sample-v0.4.10.zip)
+
 **Current release 0.4.10**. Wire Strike adds a sustained metallic FM hit.
 
 > **Work in progress: Phase 3's two pages are built.** 0.4.0 added the MPC Sample's page and the SP-16's to 0.3.0's
@@ -956,5 +958,5 @@ tree): only the new code's decisions differ, but two old ones, both shown to mov
 
 ## Install
 
-Not staged. Once released, the MPC build goes to `Melodee/Plugins/hdslave/hdslave Echelon.clap` on the card, and the
+The MPC build goes to `Melodee/Plugins/hdslave/hdslave Echelon.clap` on the card, and the
 SP-16 build (`build/Echelon-sp16.clap`) to `Plugins/` at the root of DriftOS's stick.
