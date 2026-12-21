@@ -389,6 +389,59 @@ void testSameFrameAndRetrigger()
     check (hashOf (al, ar) == hashOf (bl, br), "a key pressed twice on one frame plays once");
 }
 
+void testNoteAddresses()
+{
+    testName = "note addresses";
+    Host host;
+    constexpr uint32_t firstEnd = 2051, lastEnd = 6163, frames = 10163;
+    const auto first = on (0, 60, 0.9, 0, 10);
+    const auto second = on (257, 60, 0.9, 0, 11);
+    const auto endFirst = off (firstEnd, 60, 0, 10);
+    const auto endSecond = off (lastEnd, 60, 0, 11);
+    struct Trial
+    {
+        const char* name;
+        Event first, second, end, finish;
+        bool heldBetween;
+    };
+    const Trial trials[] {
+        { "older ID released", first, second, endFirst, endSecond, true },
+        { "newer ID released", first, second, off (firstEnd, 60, 0, 11), off (lastEnd, 60, 0, 10), true },
+        { "older ID choked", first, second, choke (firstEnd, 60, 0, 10), endSecond, true },
+        { "release by ID alone", first, second, off (firstEnd, -1, -1, 10), endSecond, true },
+        { "choke by channel alone", first, on (257, 60, 0.9, 1, 11), choke (firstEnd, -1, 0), off (lastEnd, 60, 1, 11), true },
+        { "wildcard ID releases both", first, second, off (firstEnd, 60), endSecond, false },
+        { "explicit ID leaves an idless note held", on (0, 60), on (257, 60), endFirst, off (lastEnd, 60), true },
+    };
+    for (int mode = 0; mode < 3; ++mode)
+        for (const auto& trial : trials)
+        {
+            Instance p (library, &host.clap);
+            p.activate();
+            clearOut();
+            p.render (frames, 128, { param (0, id::playMode, mode), param (0, id::envMode, 1), param (0, id::decayRelease, 0),
+                                     param (0, id::springMix, 0), param (0, id::percLevel, 0),
+                                     trial.first, trial.second, trial.end, trial.finish }, L, R);
+            check (peakOf (L, 1024, firstEnd) > 0.01f, "mode %d, %s: notes sound before release", mode, trial.name);
+            const float between = peakOf (L, lastEnd - 1024, lastEnd);
+            check (trial.heldBetween ? between > 0.01f : between < 1e-6f,
+                   "mode %d, %s: expected %s before final release (peak %g)", mode, trial.name,
+                   trial.heldBetween ? "a held note" : "silence", between);
+            check (peakOf (L, frames - 1024) < 1e-6f && peakOf (R, frames - 1024) < 1e-6f,
+                   "mode %d, %s: silent after final release", mode, trial.name);
+        }
+
+    Instance drone (library, &host.clap);
+    drone.activate();
+    clearOut();
+    drone.render (frames, 128, { param (0, id::envMode, 2), param (0, id::springMix, 0), param (0, id::percLevel, 0),
+                                 first, second, off (512, 60, 0, 10), off (1024, 60, 0, 11),
+                                 choke (firstEnd, 60, 0, 10), choke (lastEnd, -1, -1, 11) }, L, R);
+    check (peakOf (L, lastEnd - 1024, lastEnd) > 0.01f, "Drone stays latched after a choke of an older note on the same key");
+    check (peakOf (L, frames - 1024) < 1e-6f && peakOf (R, frames - 1024) < 1e-6f,
+           "Drone releases on a choke of the latching ID even after its note-off");
+}
+
 // The host's silence while notes ring: CC 120 and 123 on every channel, with the chokes and note-offs its CLAP side
 // adds. Everything stops within a few milliseconds, the spring too, the Drone latch included.
 void testSilence()
@@ -1701,6 +1754,7 @@ int main (int argc, char** argv)
     testPresets();
     testBlockSizes();
     testSameFrameAndRetrigger();
+    testNoteAddresses();
     testSilence();
     testLoads();
     testSettingsWithNote();

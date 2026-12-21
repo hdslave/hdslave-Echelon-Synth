@@ -50,10 +50,10 @@ inline Event off (uint64_t frame, int key, int channel = 0, int32_t noteId = -1)
     e.frame = frame, e.kind = Event::noteOff, e.key = key, e.channel = channel, e.noteId = noteId;
     return e;
 }
-inline Event choke (uint64_t frame, int key, int channel = -1)
+inline Event choke (uint64_t frame, int key, int channel = -1, int32_t noteId = -1)
 {
     Event e;
-    e.frame = frame, e.kind = Event::choke, e.key = key, e.channel = channel;
+    e.frame = frame, e.kind = Event::choke, e.key = key, e.channel = channel, e.noteId = noteId;
     return e;
 }
 inline Event midi (uint64_t frame, uint8_t a, uint8_t b, uint8_t c)

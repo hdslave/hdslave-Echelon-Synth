@@ -312,45 +312,49 @@ public:
     {
         if (key < 0 || key > 127)
             return;
+        const NoteAddress address { key, channel, noteId };
         const float v = velocity > 1.0f ? 1.0f : velocity < 0.0f ? 0.0f : velocity;
         ++triggerCount;
         if (sequenceMode())
-            audition (key, v);
+            audition (address, v);
         else if (! chordMode())
-            monoOn (key, v, (float) key);
+            monoOn (address, v, (float) key);
         else
-            chordOn (Owner::midi, key, channel, noteId, -1, (float) key, v);
+            chordOn (Owner::midi, address, -1, (float) key, v);
         controlDue = true;
     }
 
     void noteOff (int key, int channel = -1, int32_t noteId = -1)
     {
+        const NoteAddress address { key, channel, noteId };
         if (! chordMode())
-            monoOff (key);
+        {
+            const bool top = removeMono ([&] (NoteAddress held) { return address.matches (held); });
+            if (top && monoCount > 0 && drone != DroneState::latched)
+                pitchTarget = lastNote = pitchOfKey (monoNotes[monoCount - 1].key); // back to the held note, no new attack
+        }
         else
             for (auto& s : slot)
-                if (matches (s, key, channel, noteId) && s.held)
-                {
+                if (s.held && s.owner == Owner::midi && address.matches (s.address))
                     chordRelease (s);
-                    break;
-                }
         updateGate();
         controlDue = true;
     }
 
-    // A choke stops what the key played (key < 0: everything, the spring tank and the latches too).
+    // An all-wildcard choke also stops the spring tank and the latches.
     void choke (int key, int channel = -1, int32_t noteId = -1)
     {
-        if (key < 0)
+        const NoteAddress address { key, channel, noteId };
+        if (address == NoteAddress {})
         {
             soundOff();
             return;
         }
         if (! chordMode())
         {
-            const bool sounding = monoCount > 0 && monoKeys[monoCount - 1] == key;
-            removeMono (key);
-            if (drone == DroneState::latched && droneKey == key)
+            const bool sounding = removeMono ([&] (NoteAddress held) { return address.matches (held); });
+            const bool panelDrone = droneNote.channel == -1 && address.key == droneNote.key && address.noteId == -1;
+            if (drone == DroneState::latched && droneNote.key >= 0 && (address.matches (droneNote) || panelDrone))
             {
                 drone = DroneState::armed; // the matching latched note: the latch goes, the spring rings on
                 chokeVoice();
@@ -358,14 +362,14 @@ public:
             else if (sounding && drone != DroneState::latched)
             {
                 if (monoCount > 0)
-                    pitchTarget = lastNote = pitchOfKey (monoKeys[monoCount - 1]);
+                    pitchTarget = lastNote = pitchOfKey (monoNotes[monoCount - 1].key);
                 else
                     chokeVoice();
             }
         }
         else
             for (auto& s : slot)
-                if (matches (s, key, channel, noteId))
+                if (s.owner == Owner::midi && address.matches (s.address))
                     chokeSlot (s);
         updateGate();
         controlDue = true;
@@ -395,7 +399,7 @@ public:
         }
     }
 
-    // A note-off for every key (CLAP's key -1): as All Notes Off.
+    // An all-wildcard note-off: as All Notes Off.
     void releaseAllNotes() { allNotesOff(); }
 
     // The host's transport at the start of each block (the LFO's Host Sync follows its place).
@@ -449,7 +453,7 @@ public:
             playModeReport = true;
             switchOscillators();
         }
-        chordOn (Owner::plate, -1, -1, -1, plate, platePitch (plate), knob[ParamId::stepVelocity (plate)]);
+        chordOn (Owner::plate, {}, plate, platePitch (plate), knob[ParamId::stepVelocity (plate)]);
         ++triggerCount;
         controlDue = true;
     }
@@ -477,7 +481,7 @@ public:
         if (! droneMode() || drone == DroneState::latched)
             return;
         const int key = haveNote ? (int) lastNote : initRootNote;
-        latchDrone (key, (float) key, 1.0f);
+        latchDrone ({ key }, (float) key, 1.0f);
     }
     void springPing()
     {
@@ -493,12 +497,12 @@ public:
         ++triggerCount;
         const bool voice = g == Gate::voice || g == Gate::both, perc = g == Gate::perc || g == Gate::both;
         if (voice && drone == DroneState::armed)
-            latchDrone (-1, note, velocity, false); // in Drone a step's note latches as a played one does (no key to choke)
+            latchDrone ({}, note, velocity, false); // the sequencer latches without a key to choke
         else if (voice)
         {
             pitchTarget = lastNote = note, haveNote = true;
             if (drone == DroneState::latched)
-                droneKey = -1; // the latch moves to the step's pitch, as for a new note
+                droneNote = {}; // the latch moves to the step's pitch, as for a new note
             triggerEnv (velocity);
         }
         if (perc)
@@ -654,12 +658,29 @@ private:
     // for the next control tick to start the new note), or cut on a choke.
     enum class Ramp : uint8_t { up, hold, fade, steal, waiting, choke, done };
     enum class DroneState : uint8_t { off, armed, latched };
+    struct NoteAddress
+    {
+        int key = -1, channel = -1;
+        int32_t noteId = -1;
+
+        bool operator== (const NoteAddress& other) const
+        {
+            return key == other.key && channel == other.channel && noteId == other.noteId;
+        }
+
+        // Wildcards belong to the incoming event. The panel preview uses -2 as an exact internal ID.
+        bool matches (const NoteAddress& voice) const
+        {
+            return (key == -1 || key == voice.key) && (channel == -1 || channel == voice.channel)
+                   && (noteId == -1 || noteId == voice.noteId);
+        }
+    };
     struct Slot
     {
         Owner owner = Owner::none;
         bool held = false;
-        int key = -1, channel = -1, plate = -1;
-        int32_t noteId = -1;
+        int plate = -1;
+        NoteAddress address;
         float note = 60.0f; // the note this slot is to play (for a steal, the incoming one)
         float soundNote = 60.0f; // the pitch it sounds now
         float gain = 0.0f;
@@ -690,12 +711,12 @@ private:
     int64_t frameNow = 0;
 
     // Notes and gates.
-    int monoKeys[monoStackSize] {};
+    NoteAddress monoNotes[monoStackSize] {};
     int monoCount = 0;
     float pitchTarget = (float) initRootNote, pitchNow = (float) initRootNote, lastNote = (float) initRootNote;
     bool haveNote = false;
     DroneState drone = DroneState::off;
-    int droneKey = -1;
+    NoteAddress droneNote;
     Slot slot[slotCount] {};
     uint32_t slotAge = 0;
     bool gate = false;
@@ -1170,32 +1191,37 @@ private:
     }
 
     // --- Mono --------------------------------------------------------------------------------------------------------
-    void removeMono (int key)
+    template <class Match>
+    bool removeMono (Match matches)
     {
+        const bool top = monoCount > 0 && matches (monoNotes[monoCount - 1]);
         int w = 0;
         for (int i = 0; i < monoCount; ++i)
-            if (monoKeys[i] != key)
-                monoKeys[w++] = monoKeys[i];
+            if (! matches (monoNotes[i]))
+                monoNotes[w++] = monoNotes[i];
         monoCount = w;
+        return top;
     }
 
     // A key on the Mono stack, sounding at `pitch` (its own in Mono; in Sequence the step its pad auditions) as `g`
     // says: Both in Mono (the voice, and the percussion at Perc Level), the step's Gate Type in Sequence.
-    void monoOn (int key, float velocity, float pitch, Gate g = Gate::both)
+    void monoOn (NoteAddress address, float velocity, float pitch, Gate g = Gate::both)
     {
-        // A key pressed again while held (a retrigger moves its note-off: on, on, off) moves to the top and starts a new
-        // envelope; it is never held twice.
-        removeMono (key);
+        // A retrigger of the same address moves to the top. Distinct note IDs can hold the same key independently.
+        removeMono ([&] (NoteAddress held) { return address == held; });
         if (monoCount == monoStackSize)
-            removeMono (monoKeys[0]);
-        monoKeys[monoCount++] = key;
+        {
+            std::move (monoNotes + 1, monoNotes + monoCount, monoNotes);
+            --monoCount;
+        }
+        monoNotes[monoCount++] = address;
         lastNote = pitch, haveNote = true;
         const bool voice = g != Gate::perc, perc = g != Gate::voice;
         if (drone == DroneState::latched)
         {
             // A new note moves the drone to its pitch; the latch holds the level (D1), and the envelope starts again to
             // move F1 and the Character and Spread routes (L3).
-            droneKey = key;
+            droneNote = address;
             if (voice)
             {
                 pitchTarget = pitch;
@@ -1207,7 +1233,7 @@ private:
         }
         if (drone == DroneState::armed && voice)
         {
-            latchDrone (key, pitch, velocity, perc);
+            latchDrone (address, pitch, velocity, perc);
             return;
         }
         if (voice)
@@ -1220,14 +1246,6 @@ private:
         gate = true;
     }
 
-    void monoOff (int key)
-    {
-        const bool top = monoCount > 0 && monoKeys[monoCount - 1] == key;
-        removeMono (key);
-        if (top && monoCount > 0 && drone != DroneState::latched)
-            pitchTarget = lastNote = pitchOfKey (monoKeys[monoCount - 1]); // back to the key still held, no new attack
-    }
-
     // A held key's pitch: its own, or in Sequence the step its pad auditions (quantized, an octave a bank).
     float pitchOfKey (int key) const { return sequenceMode() ? auditionPitch (key) : (float) key; }
     float auditionPitch (int key) const
@@ -1238,13 +1256,13 @@ private:
     }
     // In Sequence a note auditions its pad's step: the step's pitch, Gate Type (a Rest previews its voice) and velocity,
     // times the note's. The playhead and the pattern stay as they are (the plan, "Audition").
-    void audition (int key, float velocity)
+    void audition (NoteAddress address, float velocity)
     {
-        const int step = padOf (key).step;
+        const int step = padOf (address.key).step;
         Gate g = gateOf (step);
         if (g == Gate::rest)
             g = Gate::voice;
-        monoOn (key, velocity * knob[ParamId::stepVelocity (step)], auditionPitch (key), g);
+        monoOn (address, velocity * knob[ParamId::stepVelocity (step)], auditionPitch (address.key), g);
     }
 
     void armDrone()
@@ -1252,15 +1270,18 @@ private:
         drone = DroneState::armed;
         // Choosing Drone with a key held latches at once, at that key's pitch (D1).
         if (monoCount > 0)
-            latchDrone (monoKeys[monoCount - 1], pitchOfKey (monoKeys[monoCount - 1]), envPeak > 0.2f ? (envPeak - 0.2f) / 0.8f : 1.0f);
+        {
+            const auto address = monoNotes[monoCount - 1];
+            latchDrone (address, pitchOfKey (address.key), envPeak > 0.2f ? (envPeak - 0.2f) / 0.8f : 1.0f);
+        }
     }
 
     // The latch: the hold opens the VCA to this note's level along the attack (from where it is, never lower than an
     // attack in progress), and the envelope starts as for any note (with the percussion, unless a Voice step latches).
-    void latchDrone (int key, float pitch, float velocity, bool perc = true)
+    void latchDrone (NoteAddress address, float pitch, float velocity, bool perc = true)
     {
         drone = DroneState::latched;
-        droneKey = key;
+        droneNote = address;
         pitchTarget = lastNote = pitch, haveNote = true;
         const float peak = velocityGain (velocity);
         holdPeak = holdStage == Stage::attack ? std::max (holdPeak, peak) : peak;
@@ -1277,18 +1298,12 @@ private:
     void releaseDroneLatch()
     {
         drone = DroneState::off;
-        droneKey = -1;
+        droneNote = {};
         if (holdStage == Stage::attack || holdStage == Stage::hold)
             holdStage = Stage::release;
     }
 
     // --- Chord -------------------------------------------------------------------------------------------------------
-    static bool matches (const Slot& s, int key, int channel, int32_t noteId)
-    {
-        return s.owner == Owner::midi && s.key == key && (noteId < 0 || s.noteId < 0 || s.noteId == noteId)
-               && (channel < 0 || s.channel < 0 || s.channel == channel);
-    }
-
     bool heldBesides (const Slot* skip) const
     {
         for (const auto& s : slot)
@@ -1311,13 +1326,13 @@ private:
         grainPhase[s] = g - (float) (int) g;
     }
 
-    void chordOn (Owner owner, int key, int channel, int32_t noteId, int plate, float note, float velocity)
+    void chordOn (Owner owner, NoteAddress address, int plate, float note, float velocity)
     {
         Slot* use = nullptr;
-        // The same key again (on, on, off): its own slot, a new envelope, not a second voice.
+        // An exact retrigger (including on/on/off with no IDs) reuses its slot.
         if (owner == Owner::midi)
             for (auto& s : slot)
-                if (matches (s, key, channel, -1) && s.ramp != Ramp::choke)
+                if (s.owner == Owner::midi && s.address == address && s.ramp != Ramp::choke)
                     use = &s;
         // A free slot, then the oldest released one, then the oldest held one (stolen with a short crossfade).
         if (use == nullptr)
@@ -1338,8 +1353,8 @@ private:
         Slot& s = *use;
         const int index = (int) (use - slot);
         const bool firstHeld = ! heldBesides (use);
-        const bool sameNote = s.owner == owner && s.key == key && s.plate == plate && s.owner != Owner::none;
-        s.owner = owner, s.key = key, s.channel = channel, s.plate = plate, s.noteId = noteId, s.note = note;
+        const bool sameNote = s.owner == owner && s.address == address && s.plate == plate;
+        s.owner = owner, s.address = address, s.plate = plate, s.note = note;
         s.held = true;
         s.age = ++slotAge;
         if (sameNote)

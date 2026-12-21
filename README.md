@@ -4,6 +4,9 @@
 
 **Current release 0.4.10**. Wire Strike adds a sustained metallic FM hit.
 
+**Development 0.4.11** tracks overlapping notes by their CLAP note IDs. Releasing one note leaves
+other held notes of the same pitch sounding.
+
 > **Work in progress: Phase 3's two pages are built.** 0.4.0 added the MPC Sample's page and the SP-16's to 0.3.0's
 > engine (all eight models, the eight-step sequencer, the four lineage changes); 0.4.1 gives the MPC page a way to
 > Copy, Paste, Undo and Ping without Shift+Push. 0.4.2 cleans the sound where it measured dirty: clicks when a switch
@@ -86,7 +89,7 @@ draws it (its prose gives the other order; the plan follows the diagram).
   to harmonics 1–8; its text is a percentage. On the other six it sets **one interval between neighbouring
   oscillators**, 0–12 semitones (oscillator k at the root × 2^(k × interval / 12)), and reads in semitones ("7.06 st";
   typing "7.06 st" or "42 %" both work). Oscillators that would pass 0.45 × the sample rate are held there, as
-  Phase 1 held its ratios. Glide, a 16-key last-note stack, and a re-pressed key restarts the envelope.
+  Phase 1 held its ratios. Glide and a 16-note last-note stack. Retriggering the same note restarts the envelope.
 - **Chord** gives each held note one oscillator, up to eight. A ninth takes a released slot first, then the oldest
   held one, with a 3 ms fade. Spread plays no part in Chord (its value is kept for Mono). **Chord Retrig** Single
   restarts the shared envelope only from silence; Multi on every note.

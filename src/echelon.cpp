@@ -325,17 +325,16 @@ void handle (Plugin& p, const clap_event_header* e)
         case CLAP_EVENT_NOTE_ON:
         {
             const auto* n = reinterpret_cast<const clap_event_note*> (e);
-            if (n->port_index == 0 && n->key >= 0 && n->key < 128)
+            if (n->port_index == 0 && n->channel >= 0 && n->channel < 16 && n->key >= 0 && n->key < 128)
                 p.engine.noteOn (n->key, (float) n->velocity, n->channel, n->note_id);
             break;
         }
         case CLAP_EVENT_NOTE_OFF:
         {
-            // Matched by key, and by note id when the host sends one; a key of -1 lets go of every held note.
             const auto* n = reinterpret_cast<const clap_event_note*> (e);
             if (n->port_index != 0 && n->port_index != -1)
                 break;
-            if (n->key < 0)
+            if (n->key == -1 && n->channel == -1 && n->note_id == -1)
                 p.engine.releaseAllNotes();
             else
                 p.engine.noteOff (n->key, n->channel, n->note_id);
