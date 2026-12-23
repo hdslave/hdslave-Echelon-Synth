@@ -6,8 +6,9 @@
 
 **Development 0.4.12** (not yet run on the MPC) fixes the filters running away to silence with Filter Drive and a
 Resonance both near 100 %, brings the Mono stack back to its full level at Spread 0 after a chord, a moved Spread or
-another preset (it stayed 5 to 13 dB quieter until the project was opened again; a preset or state loaded over a held
-note leaves that note as it is, and the next one from silence has the full level), keeps the host's knob on its own
+another preset (it stayed 5 to 13 dB quieter until the project was opened again; the full level comes back at the first
+note or step that starts once the oscillators' last note has ended, so a held note, or a pattern whose release runs into
+its next step, stays quieter until then), keeps the host's knob on its own
 value when a pot and the page move one parameter at once, plays a note whose velocity is not a number at velocity 0 (it
 silenced the instrument for good), and has the page's SHIFT hints name what hdslaveOS passes on.
 No preset or fingerprint scenario changed. It also has a picture for hdslaveOS's plug-in picker.

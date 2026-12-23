@@ -754,6 +754,7 @@ private:
     // Whether the voice was unheard when the host's latest events came (read before them, at the last render's end),
     // and so whether the settings they sent apply at once: then nothing depends on the order they came in.
     bool unheardBefore = true, snapDue = false;
+    bool gatherDue = false; // a note has started from silent oscillators: the next applyControl gathers the Mono stack
     uint8_t restartDue = 0; // Chord slots given a note while the Mono stack fades out: they start at the switch
     // In cycles a sample, from the rate (prepare): where the top fade and the corners' weight run, and 1 / their span.
     float topFadeLow = 0.3f, topFadeHigh = 0.4f, topFadeScale = 10.0f, cornerLow = 0.02f, cornerHigh = 0.04f, cornerScale = 50.0f;
@@ -1140,15 +1141,17 @@ private:
     }
     // At Spread 0 the Mono stack is one note eight times, and its level is set by how far apart the eight phases lie: they
     // keep their places for as long as Spread stays there. A Spread moved away and back, a chord or another preset leaves
-    // them anywhere, and the stack then played 5 to 10 dB under the same patch opened new. So where that is not heard (a
-    // note from silence, a Model or Play Mode switch once it has faded out) a scattered stack goes back to its starting
-    // places; one that never left them keeps its phases as they are. All eight restart, a step in the sound, so never
-    // while the voice is heard: a state or preset loaded over a held note leaves them, and the next note from silence
-    // gathers them.
+    // them anywhere, and the stack then played 5 to 10 dB under the same patch opened new. So where that is not heard a
+    // scattered stack goes back to its starting places; one that never left them keeps its phases as they are. That is
+    // at a note or a step that starts with the envelope and the Drone's hold both ended, whatever else still sounds
+    // (gatherDue: triggerEnv sees it, and the next applyControl gathers, after every event at that frame), and at a Model
+    // or Play Mode switch once it has faded out. All eight restart, a step in the sound, so never while they are heard:
+    // a state loaded over a held note, or a pattern whose release runs into its next step, leaves them.
     __attribute__ ((noinline)) void gatherUnison()
     {
         if (knob[ParamId::spread] > 0.0f)
             return;
+        spreadNow = 0.0f; // or the rest of its glide would scatter them again
         bool scattered = false;
         for (int s = 1; s < slotCount; ++s)
         {
@@ -1166,6 +1169,7 @@ private:
 
     void triggerEnv (float velocity)
     {
+        gatherDue |= envStage == Stage::idle && holdStage == Stage::idle; // the oscillators are silent: see gatherUnison
         const float peak = velocityGain (velocity);
         // A new trigger never lowers an attack in progress: the louder peak stays.
         envPeak = envStage == Stage::attack ? std::max (envPeak, peak) : peak;
@@ -1309,9 +1313,9 @@ private:
         droneNote = address;
         pitchTarget = lastNote = pitch, haveNote = true;
         const float peak = velocityGain (velocity);
+        triggerEnv (velocity); // before the hold starts: it asks whether the oscillators were silent
         holdPeak = holdStage == Stage::attack ? std::max (holdPeak, peak) : peak;
         holdStage = Stage::attack;
-        triggerEnv (velocity);
         if (perc)
             triggerPerc (velocity, pitch);
         gate = true;
@@ -1933,8 +1937,9 @@ private:
         if (snap)
             f1CutoffNow = knob[ParamId::f1Cutoff], f2CutoffNow = knob[ParamId::f2Cutoff], tuneNow = knob[ParamId::tune],
             spreadNow = knob[ParamId::spread];
-        if (snap && ! chordBuilt && (unheardBefore || unheard())) // a state loaded over a sounding voice snaps too (settle)
+        if (gatherDue && ! chordBuilt)
             gatherUnison();
+        gatherDue = false;
         const float env = envLevel, lfo = lfoSlewed;
         const float pitchMod = tuneNow + bend + knob[ParamId::lfoToPitch] * lfoToPitchSemitones * lfo;
         const int m = (int) built;

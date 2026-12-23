@@ -744,6 +744,116 @@ void testLoadOverMono()
     check (steepest (at, at + 64) < 0.13f, "Chip Sequence over Init's note: a step of %g", steepest (at, at + 64));
 }
 
+// Any note that starts from silent oscillators plays the Mono stack at its full level at Spread 0, whatever else still
+// sounds and wherever it starts: a running pattern's step, a note over the percussion's tail, one with Spread's own move
+// after it at its frame. (0.4.12's second build gathered the stack for the host's notes over a voice ended whole, only.)
+// A note over sounding oscillators leaves the phases alone. The same at every block size.
+void testMonoFromSilentOscillators()
+{
+    testName = "mono from silent oscillators";
+    Host host;
+    const auto level = [] (size_t from, size_t to) {
+        double sum = 0.0;
+        for (size_t i = from; i < to; ++i)
+            sum += (double) L[i] * L[i];
+        return 10.0 * std::log10 (sum / (double) (to - from) + 1e-12);
+    };
+    // Chip Sequence on its own clock, Spread away and back inside a step.
+    for (const int64_t back : { 0, 1500, 4000, 9000 }) // 0: not moved
+        for (const uint32_t block : { 128u, 1u, 37u, 4096u })
+        {
+            static double still;
+            static uint64_t first;
+            Instance a (library, &host.clap);
+            check (a.preset ("chip-sequence"), "Chip Sequence loads");
+            a.activate();
+            std::vector<Event> events { param (0, a.id ("Seq Sync"), 1.0), param (0, a.id ("Seq Rate"), 100.0), param (0, a.id ("Decay/Release"), 0.25) };
+            if (back > 0)
+                events.push_back (param (50000, a.id ("Spread"), 0.4)), events.push_back (param (50000 + (uint64_t) back, a.id ("Spread"), 0.0));
+            clearOut();
+            a.render (48000 * 5, block, events, L, R, nullptr);
+            const double now = level (48000 * 3, 48000 * 5);
+            const uint64_t hash = hashOf (L, R);
+            if (block == 128)
+            {
+                first = hash;
+                if (back == 0)
+                    still = now;
+                check (now > -60.0 && std::fabs (now - still) < 1.0, "the pattern, Spread back after %d: %.1f dB against %.1f unmoved", (int) back, now, still);
+            }
+            check (hash == first, "the pattern, Spread back after %d: blocks of %u the same", (int) back, block);
+        }
+    // Two notes, the percussion still ringing under the second: Spread back under the first, or right after the second.
+    for (int model = 0; model < 7; ++model)
+    {
+        double fresh = 0.0;
+        for (int moved = 0; moved < 3; ++moved)
+        {
+            uint64_t first = 0;
+            for (const uint32_t block : { 128u, 1u, 37u, 4096u })
+            {
+                if (block != 128u && model != 5)
+                    continue;
+                Instance a (library, &host.clap);
+                a.activate();
+                const uint32_t spread = a.id ("Spread");
+                std::vector<Event> events { param (0, a.id ("Model"), model), param (0, spread, moved > 0 ? 0.4 : 0.0), param (0, a.id ("Perc Decay"), 0.8),
+                                            param (0, a.id ("Decay/Release"), 0.05), on (128, 48, 0.8) };
+                if (moved == 1)
+                    events.push_back (param (20000, spread, 0.0));
+                events.push_back (off (28800, 48)), events.push_back (on (38403, 48, 0.8));
+                if (moved == 2)
+                    events.push_back (param (38403, spread, 0.0));
+                clearOut();
+                a.render (48000 * 4, block, events, L, R, nullptr);
+                const double now = level (48000 * 3, 48000 * 4);
+                if (block == 128u)
+                {
+                    first = hashOf (L, R);
+                    if (moved == 0)
+                        fresh = now;
+                    check (std::fabs (now - fresh) < 1.0, "model %d over the percussion's tail, case %d: %.1f dB against %.1f", model, moved, now, fresh);
+                }
+                check (hashOf (L, R) == first, "model %d, case %d: blocks of %u the same", model, moved, block);
+            }
+        }
+    }
+    // A Drone latched from silence.
+    for (int model = 0; model < 7; ++model)
+    {
+        double told[2];
+        for (int moved = 0; moved < 2; ++moved)
+        {
+            Instance a (library, &host.clap);
+            a.activate();
+            clearOut();
+            a.render (48000 * 4, 128, { param (0, a.id ("Model"), model), param (0, a.id ("Spread"), 0.4 * moved), param (0, a.id ("Decay/Release"), 0.05),
+                                        on (128, 48, 0.8), off (28800, 48), param (72000, a.id ("Spread"), 0.0), param (72000, a.id ("Env Mode"), 2.0),
+                                        on (96000, 48, 0.8) }, L, R, nullptr);
+            told[moved] = level (48000 * 3, 48000 * 4);
+        }
+        check (told[0] > -60.0 && std::fabs (told[1] - told[0]) < 1.0, "model %d, a Drone from silence: %.1f dB against %.1f", model, told[1], told[0]);
+    }
+    // Over sounding oscillators: a key again while its note is held, then over a latched Drone whose envelope has ended.
+    for (const double envMode : { 1.0, 2.0 })
+        for (int model = 0; model < 7; ++model)
+        {
+            Instance a (library, &host.clap);
+            a.activate();
+            clearOut();
+            a.render (96000, 128, { param (0, a.id ("Model"), model), param (0, a.id ("Env Mode"), envMode), param (0, a.id ("Perc Level"), 0.0),
+                                    param (0, a.id ("Decay/Release"), 0.2), param (0, a.id ("Spread"), 0.4), on (128, 48, 0.8),
+                                    param (48000, a.id ("Spread"), 0.0), on (72005, 48, 0.8) }, L, R, nullptr);
+            float step = 0.0f, before = 0.0f;
+            for (size_t i = 62000; i < 72005 + 128; ++i)
+            {
+                float& most = i < 72004 ? before : step;
+                most = std::max (most, std::fabs (L[i] - L[i - 1]));
+            }
+            check (before > 1e-4f && step < 1.5f * before, "model %d, Env Mode %g: no jump at a note over the sound (%g, %g before it)", model, envMode, step, before);
+        }
+}
+
 // A velocity that is not a number plays as 0. (Through 0.4.11 it stayed in the voice, and no note sounded after it.)
 void testVelocityNotANumber()
 {
@@ -1963,6 +2073,7 @@ int main (int argc, char** argv)
     testDrivenResonance();
     testMonoLevel();
     testLoadOverMono();
+    testMonoFromSilentOscillators();
     testVelocityNotANumber();
     testWidth();
     testRates();
