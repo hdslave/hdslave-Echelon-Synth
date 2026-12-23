@@ -386,6 +386,31 @@ std::vector<Scenario> scenarios()
             list.push_back (q);
         }
     }
+    // Character dragged on a held Drone (0.4.13), its moves off the control ticks: up and down over one second on each
+    // model whose Character does something of its own, and in every block size.
+    {
+        Scenario s;
+        s.name = "character-drag";
+        s.values = { { "Env Mode", 2 }, { "Model", 6 }, { "Character", 0.3 }, { "Spread", 0.4 }, { "Env to Character", 0.0 } };
+        s.events = { on (1000, 48), off (2000, 48) };
+        int model = 0;
+        for (const double m : { 6.0, 7.0, 0.0, 3.0, 4.0, 5.0 })
+        {
+            const uint64_t from = 6000 + 48000 * (uint64_t) model++;
+            s.events.push_back (param (from, 1, m));
+            for (int i = 0; i < 60; ++i)
+                s.events.push_back (param (from + 2000 + 701 * (uint64_t) i, 4, (double) (i < 30 ? i : 60 - i) / 30.0));
+        }
+        s.seconds = 6.5;
+        list.push_back (s);
+        for (uint32_t block : { 1u, 37u, 64u, 4096u })
+        {
+            Scenario b = s;
+            b.name = "character-drag-block-" + std::to_string (block);
+            b.block = block;
+            list.push_back (b);
+        }
+    }
     return list;
 }
 } // namespace

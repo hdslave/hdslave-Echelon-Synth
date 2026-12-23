@@ -26,7 +26,8 @@ LDFLAGS := -shared -s -static-libgcc -static-libstdc++ -Wl,--gc-sections -Wl,-z,
 
 SOURCES := src/echelon.cpp
 HEADERS := src/dsp.h src/engine.h src/params.h src/presets.h src/steps.h src/screen.h src/melodee_screen.h src/ui/page.h src/ui/font.h src/ui/strands.h \
-           src/screen_sp16.h third_party/sp16plugins/sixteen/screen.h third_party/sp16plugins/sixteen/screen-v1.h
+           src/screen_sp16.h third_party/sp16plugins/sixteen/screen.h third_party/sp16plugins/sixteen/screen-v1.h \
+           third_party/sp16plugins/sixteen/transpose.h
 
 .PHONY: all test bench render render-ear quality strands clean fingerprint-update sanitize sp16 sp16-test sp16-bench
 all: $(OUT)/Echelon.clap
@@ -41,7 +42,8 @@ $(OUT)/test/Echelon-loadhook.clap: $(SOURCES) $(HEADERS) src/exports.map Makefil
 	$(CXX) $(CXXFLAGS) -DHDSLAVE_LOAD_HOOK $(SOURCES) $(LDFLAGS) -o $@
 
 HOST_INCLUDES := -Ithird_party/clap/include -Ithird_party/sp16plugins
-$(OUT)/host: tests/host.cpp tests/harness.h tests/png.h src/melodee_screen.h third_party/sp16plugins/sixteen/screen.h Makefile
+$(OUT)/host: tests/host.cpp tests/harness.h tests/png.h src/melodee_screen.h third_party/sp16plugins/sixteen/screen.h \
+           third_party/sp16plugins/sixteen/transpose.h Makefile
 	@mkdir -p $(OUT)
 	$(CXX) -std=c++17 -O2 $(WARN) $(HOST_INCLUDES) tests/host.cpp -ldl -o $@
 
@@ -130,7 +132,8 @@ clean:
 # (arm-linux-gnueabi-g++ is not on the Mac). Output build/Echelon-sp16.clap, with the SP-16 page (screen_sp16.h).
 SP16_CXX ?= arm-linux-gnueabi-g++
 SP16_OPT := -O3 -march=armv7-a -mtune=cortex-a9 -mfpu=neon -mfloat-abi=softfp -ffp-contract=fast -fno-math-errno -fno-trapping-math
-SP16_CXXFLAGS := -std=c++17 $(SP16_OPT) $(WARN) -Wno-psabi -fno-exceptions -fno-rtti -fvisibility=hidden -fPIC -Ithird_party/clap/include -Ithird_party/sp16plugins -Isrc
+# ECHELON_SP16 leaves out what only an MPC host uses (its page, its pad map).
+SP16_CXXFLAGS := -std=c++17 -DECHELON_SP16 $(SP16_OPT) $(WARN) -Wno-psabi -fno-exceptions -fno-rtti -fvisibility=hidden -fPIC -Ithird_party/clap/include -Ithird_party/sp16plugins -Isrc
 
 sp16: $(OUT)/Echelon-sp16.clap
 
@@ -144,9 +147,10 @@ $(OUT)/sp16/Echelon-loadhook.clap: $(SOURCES) $(HEADERS) src/exports.map Makefil
 
 # The host tests on the device object, under qemu-arm as a Cortex-A9 with the toolchain's glibc 2.13 sysroot, also in
 # sp16-toolchain:gcc11-egl. The test program links libstdc++ statically: the sysroot's is older than GCC 11's.
-$(OUT)/sp16/host: tests/host.cpp tests/harness.h tests/png.h src/melodee_screen.h third_party/sp16plugins/sixteen/screen.h Makefile
+$(OUT)/sp16/host: tests/host.cpp tests/harness.h tests/png.h src/melodee_screen.h third_party/sp16plugins/sixteen/screen.h \
+           third_party/sp16plugins/sixteen/transpose.h Makefile
 	@mkdir -p $(OUT)/sp16
-	$(SP16_CXX) -std=c++17 -O2 $(WARN) -Wno-psabi $(HOST_INCLUDES) tests/host.cpp -static-libstdc++ -static-libgcc -ldl -o $@
+	$(SP16_CXX) -std=c++17 -DECHELON_SP16 -O2 $(WARN) -Wno-psabi $(HOST_INCLUDES) tests/host.cpp -static-libstdc++ -static-libgcc -ldl -o $@
 
 # The SP-16 build runs the folders and the spring's dispersion several at a time with NEON (src/dsp.h, dsp::neon,
 # and the engine's), where the FPSCR rounds as NEON does, and on paths of their own where it does not. The same build
@@ -167,6 +171,8 @@ $(OUT)/sp16/fingerprint: tests/fingerprint.cpp tests/fingerprint_scenarios.h tes
 sp16-test: $(OUT)/Echelon-sp16.clap $(OUT)/sp16/Echelon-loadhook.clap $(OUT)/sp16/host $(OUT)/sp16/Echelon-noneon.clap \
            $(OUT)/sp16/Echelon-fallback.clap $(OUT)/sp16/fingerprint
 	sp16-check-glibc $(OUT)/Echelon-sp16.clap
+	@if strings -a $(OUT)/Echelon-sp16.clap | grep -E 'melodee|sample\.screen|pad_layout'; then \
+	    echo "sp16-test: the SP-16 build carries the MPC edition's page or pad map"; exit 1; fi
 	@if arm-linux-gnueabi-nm -D --undefined-only $(OUT)/Echelon-sp16.clap | grep -qE ' (asin|asinf|ceilf)@'; then \
 	    echo "sp16-test: the plug-in calls asin or ceilf; the folder's corner list runs each tick, and the SP-16's libm is soft-float"; exit 1; fi
 	qemu-arm -cpu cortex-a9 -L /opt/sp16/sysroot $(OUT)/sp16/host $(OUT)/Echelon-sp16.clap $(OUT)/sp16/Echelon-loadhook.clap
@@ -187,7 +193,7 @@ sp16-test: $(OUT)/Echelon-sp16.clap $(OUT)/sp16/Echelon-loadhook.clap $(OUT)/sp1
 # (tools/bench-sp16.sh).
 $(OUT)/sp16/bench: tests/bench.cpp $(SOURCES) $(HEADERS) Makefile
 	@mkdir -p $(OUT)/sp16
-	$(SP16_CXX) -std=c++17 $(SP16_OPT) $(WARN) -Wno-psabi -fno-exceptions -fno-rtti -no-pie $(HOST_INCLUDES) -Isrc tests/bench.cpp -static-libstdc++ -static-libgcc -o $@
+	$(SP16_CXX) -std=c++17 -DECHELON_SP16 $(SP16_OPT) $(WARN) -Wno-psabi -fno-exceptions -fno-rtti -no-pie $(HOST_INCLUDES) -Isrc tests/bench.cpp -static-libstdc++ -static-libgcc -o $@
 
 $(OUT)/sp16/strands: tests/strands.cpp Makefile
 	@mkdir -p $(OUT)/sp16
@@ -196,6 +202,6 @@ $(OUT)/sp16/strands: tests/strands.cpp Makefile
 # The SP-16 page's render a frame at a time (tests/pagebench16.cpp), for tools/bench-sp16.sh.
 $(OUT)/sp16/pagebench16: tests/pagebench16.cpp $(HEADERS) Makefile
 	@mkdir -p $(OUT)/sp16
-	$(SP16_CXX) -std=c++17 $(SP16_OPT) $(WARN) -Wno-psabi -fno-exceptions -fno-rtti -no-pie $(HOST_INCLUDES) -Isrc tests/pagebench16.cpp -static-libstdc++ -static-libgcc -o $@
+	$(SP16_CXX) -std=c++17 -DECHELON_SP16 $(SP16_OPT) $(WARN) -Wno-psabi -fno-exceptions -fno-rtti -no-pie $(HOST_INCLUDES) -Isrc tests/pagebench16.cpp -static-libstdc++ -static-libgcc -o $@
 
 sp16-bench: $(OUT)/sp16/bench $(OUT)/sp16/strands $(OUT)/sp16/pagebench16

@@ -6,6 +6,7 @@
 // Modes:
 //   perform-kinetic  PERFORM in Sequence while the song plays: the strands move, the playhead steps, a note's surge
 //   perform-drag     PERFORM at rest with Spread and Character dragged every frame (the XY field, the encoders' row)
+//   perform-finger   PERFORM while a finger drags in the XY field: as above, with the drag's lines and its two values
 //   perform-rest     PERFORM at rest, nothing moving: the render finds nothing to draw
 //   steps            STEPS while the sequence plays: the playhead moves every third frame
 //   keys             KEYS with E1 retuning the plate every frame
@@ -66,6 +67,8 @@ int main (int argc, char** argv)
         now += 5000;
         screen.render (pixels.data(), W, H, W, now, false, dirty, SIXTEEN_SCREEN_MAX_DIRTY);
     }
+    if (mode == "perform-finger")
+        screen.touch (SIXTEEN_TOUCH_DOWN, 308, 189, edits);
     uint64_t checksum = 0, rects = 0;
     for (int i = 0; i < frames; ++i)
     {
@@ -74,6 +77,13 @@ int main (int argc, char** argv)
             state.step.store ((i / 4) % 8), state.triggers.store ((uint32_t) (i / 4));
         if (mode == "perform-drag")
             set (ParamId::spread, (float) (i % 100) / 100.0f), set (ParamId::character, (float) ((i * 3) % 100) / 100.0f);
+        if (mode == "perform-finger")
+        {
+            hdui::Edits moved;
+            screen.touch (SIXTEEN_TOUCH_MOVE, 308 + (i * 9) % 448, 189 - (i * 4) % 129, moved);
+            for (int k = 0; k < moved.count; ++k)
+                set (moved.list[k].id, moved.list[k].value);
+        }
         if (mode == "keys")
             set (ParamId::step1Pitch, (float) (i % 24) - 12.0f);
         if (mode == "sound")

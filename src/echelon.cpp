@@ -2,15 +2,19 @@
 // tank that feeds back into the mix, and an eight-step sequencer, as a CLAP plug-in for the Akai MPC Sample (and the
 // SP-16). This file is the CLAP side: the factory, ports, parameters, state, presets and the process call, which cuts
 // the block at each event so every change lands on its frame. The sound is in engine.h; the MPC's page is in screen.h,
-// the SP-16's in screen_sp16.h.
+// the SP-16's in screen_sp16.h. The SP-16 build (ECHELON_SP16) leaves out what only an MPC host uses: its page, its pad
+// map and its host extensions.
 #include "engine.h"
+#ifndef ECHELON_SP16
 #include "melodee_screen.h"
+#endif
 #include "params.h"
 #include "presets.h"
 #include "screen.h"
 #include "screen_sp16.h"
 
 #include <clap/clap.h>
+#include <sixteen/transpose.h>
 
 #include <algorithm>
 #include <atomic>
@@ -26,6 +30,7 @@ namespace
 {
 const char* const features[] = { CLAP_PLUGIN_FEATURE_INSTRUMENT, CLAP_PLUGIN_FEATURE_SYNTHESIZER, CLAP_PLUGIN_FEATURE_STEREO, nullptr };
 
+#ifndef ECHELON_SP16
 // The pads as hdslaveOS reads them from a plug-in's library (a drum map; the plan, "MPC Drum Map", Option A): a plug-in
 // track on Echelon plays its pads as notes 36-51 (pads A01-A16) whatever the track's octave, key or scale, and its
 // - / + move the bank (B 52-67, C 68-83, D 84-99). In Sequence pads 1-8 audition steps 1-8 and pads 9-16 again, an
@@ -45,6 +50,7 @@ const char* padsJson()
     const char* volatile json = padMapJson;
     return json;
 }
+#endif
 
 const clap_plugin_descriptor descriptor {
     CLAP_VERSION, "com.hdslave.echelon", "hdslave Echelon", "hdslave", "", "", "", ECHELON_VERSION,
@@ -78,13 +84,18 @@ struct Plugin
     // The MPC's page (melodee.screen/1). Its edits go out through `outgoing` (a bit a row, two words for 72 rows: the
     // value goes to the host at the next process or flush), its buttons through `presses` (Press bits), played at the
     // first frame of the next block if no more than half a second of audio was rendered since (pressFrame, framesDone).
+    // The SP-16's page (below) uses `presses` too, and `outgoing` when its queue is full.
+#ifndef ECHELON_SP16
     const melodee_screen_host_t* hostScreen = nullptr;
     // hdslaveOS 0.11's screen host (melodee.screen-host/2): redraw() and keys(). Through keys() the page takes ERASE
     // while it has something to remove (a held Drone, latched keys on KEYS): hdslaveOS keeps Shift+Push for Back.
     const melodee_screen_host_2_t* hostScreen2 = nullptr;
     uint32_t keysOffered = 0;
+#endif
     PageState pageState;
+#ifndef ECHELON_SP16
     Screen screen { values, pageState };
+#endif
     std::atomic<uint64_t> outgoing[2] {};
     std::atomic<uint32_t> presses { 0 };
     std::atomic<int64_t> pressFrame { -1 }, framesDone { 0 };
@@ -100,11 +111,13 @@ struct Plugin
         bool drone = false, sounding = false, sequencing = false, playing = false;
         float bpm = 0.0f;
     } published;
+#ifndef ECHELON_SP16
     // Main thread: the page animates while the song plays, and for screenRestMs after an input, a pot move or a note.
     uint64_t screenBusyMs = 0;
     bool screenTouched = true;
     int16_t shownPots[3] = { -1, -1, -1 };
     uint32_t seenTriggers = 0;
+#endif
 
     // The SP-16's page (org.sixteen.screen/2, and /1 for hosts that only know it), on DriftOS. Its edits go to the host
     // through `queue` (main thread writes, process or flush reads): each value inside its own gesture, an XY drag's two
@@ -129,7 +142,9 @@ struct Plugin
     bool dragDeferred = false; // main thread: a value of the open drag waited outside the queue
     bool sp16Unsaved = false; // main thread: a page edit the host's state has not been told of (mark_dirty)
 };
+#ifndef ECHELON_SP16
 constexpr uint64_t screenRestMs = 4000;
+#endif
 
 Plugin& of (const clap_plugin* p) { return *static_cast<Plugin*> (p->plugin_data); }
 
@@ -153,7 +168,8 @@ void textMoved (Plugin& p, uint32_t id)
         p.host->request_callback (p.host);
 }
 
-// Asks the host for a paint (any thread); `flags` MELODEE_SCREEN_RUN when a block should run too.
+#ifndef ECHELON_SP16
+// Asks the MPC's host for a paint (any thread); `flags` MELODEE_SCREEN_RUN when a block should run too.
 void redraw (Plugin& p, uint32_t flags)
 {
     if (p.hostScreen2 != nullptr)
@@ -170,6 +186,9 @@ void offerKeys (Plugin& p)
     if (keys != p.keysOffered)
         p.keysOffered = keys, p.hostScreen2->keys (p.host, keys);
 }
+#else
+void redraw (Plugin&, uint32_t) {} // the SP-16 build has no MPC page to paint
+#endif
 
 // The SP-16 page is asked to draw (any thread), once until it has: the fences keep either side from missing the other.
 void askRedraw16 (Plugin& p)
@@ -513,7 +532,9 @@ void setAll (Plugin& p, const float* values)
         queueEvent (p, CLAP_EVENT_PARAM_GESTURE_END, ScreenSp16::dragY);
         p.dragOpen = p.dragDeferred = false;
     }
+#ifndef ECHELON_SP16
     p.screen.loaded();
+#endif
     p.screen16.loaded();
     if (! p.active) // not processing: the engine takes them now, settled; otherwise at the next block
     {
@@ -633,6 +654,15 @@ bool noteGet (const clap_plugin*, uint32_t index, bool input, clap_note_port_inf
 }
 const clap_plugin_note_ports noteExtension { noteCount, noteGet };
 
+// org.sixteen.transpose/1: the host's track transpose, kept out of the keys it sends, because in Sequence a key picks a
+// step. The engine adds it to every note, key latch and step that starts from then on. Never saved.
+void transposeSet (const clap_plugin* plugin, int32_t semitones)
+{
+    if (plugin != nullptr)
+        of (plugin).engine.setTranspose ((int) semitones);
+}
+const sixteen_plugin_transpose_t transposeExtension { sizeof (sixteen_plugin_transpose_t), SIXTEEN_TRANSPOSE_VERSION, transposeSet };
+
 // clap.tail: the release and the spring's decay (the plan, "Dispersive Spring Tank").
 uint32_t tailGet (const clap_plugin* plugin)
 {
@@ -658,6 +688,7 @@ bool pluginInit (const clap_plugin* plugin)
     p.engine.recalled();
     p.engine.settle();
     p.hostParams = static_cast<const clap_host_params*> (p.host->get_extension (p.host, CLAP_EXT_PARAMS));
+#ifndef ECHELON_SP16
     p.hostScreen2 = static_cast<const melodee_screen_host_2_t*> (p.host->get_extension (p.host, MELODEE_SCREEN_CLAP_HOST_2));
     if (p.hostScreen2 != nullptr && (p.hostScreen2->redraw == nullptr || p.hostScreen2->keys == nullptr))
         p.hostScreen2 = nullptr;
@@ -672,6 +703,8 @@ bool pluginInit (const clap_plugin* plugin)
     if (p.hostScreen2 == nullptr && p.hostScreen == nullptr)
         p.hostScreen = static_cast<const melodee_screen_host_t*> (p.host->get_extension (p.host, "sample.screen-host/1"));
     p.screen.eraseOffered (p.hostScreen2 != nullptr);
+    padsJson();
+#endif
     const auto* screen16 = static_cast<const sixteen_host_screen_t*> (p.host->get_extension (p.host, SIXTEEN_EXT_SCREEN_HOST));
     if (screen16 != nullptr && screen16->struct_size >= offsetof (sixteen_host_screen_t, request_redraw) + sizeof (screen16->request_redraw)
         && screen16->version >= SIXTEEN_SCREEN_VERSION && screen16->request_redraw != nullptr)
@@ -680,7 +713,6 @@ bool pluginInit (const clap_plugin* plugin)
     if (p.hostRemote == nullptr)
         p.hostRemote = static_cast<const clap_host_remote_controls*> (p.host->get_extension (p.host, CLAP_EXT_REMOTE_CONTROLS_COMPAT));
     p.hostState = static_cast<const clap_host_state*> (p.host->get_extension (p.host, CLAP_EXT_STATE));
-    padsJson();
     return true;
 }
 
@@ -945,6 +977,7 @@ clap_process_status pluginProcess (const clap_plugin* plugin, const clap_process
     return CLAP_PROCESS_CONTINUE;
 }
 
+#ifndef ECHELON_SP16
 // The MPC's page (melodee.screen/1) ---------------------------------------------------------------------------
 
 bool screenDraw (const void* plugin, const melodee_screen_frame_t* f)
@@ -1047,6 +1080,7 @@ void screenControls (const void* plugin, uint32_t ids[3])
 }
 
 const melodee_screen_t screenExtension { screenDraw, screenInput, screenControls };
+#endif
 
 // The SP-16's page (org.sixteen.screen/2 and /1), its encoders' pages (clap.remote-controls) ----------------------
 
@@ -1152,7 +1186,8 @@ void publishSp16 (Plugin& p, const hdui::Edits& edits, bool dragging)
 }
 
 // After an input: the encoders' pages follow the step and the key picked (changed()), and the host is shown the page
-// the tab is on (suggest_page; version 2 only, version 1 reads knobs()).
+// the tab is on (suggest_page; version 2 only, version 1 reads knobs()) when it moved, and at every tap on a tab or a
+// bank, the one in view included: the host's page may have moved since.
 struct Sp16Before
 {
     uint32_t page;
@@ -1161,11 +1196,12 @@ struct Sp16Before
 Sp16Before beforeSp16 (const Plugin& p) { return { p.screen16.pageId(), p.screen16.editStep(), p.screen16.tunedKey() }; }
 void followSp16 (Plugin& p, const Sp16Before& was, bool suggest)
 {
+    const bool asked = p.screen16.takePageAsked();
     if (p.hostScreen16 == nullptr || p.hostRemote == nullptr)
         return;
     if ((was.step != p.screen16.editStep() || was.key != p.screen16.tunedKey()) && p.hostRemote->changed != nullptr)
         p.hostRemote->changed (p.host);
-    if (suggest && was.page != p.screen16.pageId() && p.hostRemote->suggest_page != nullptr)
+    if (suggest && (asked || was.page != p.screen16.pageId()) && p.hostRemote->suggest_page != nullptr)
         p.hostRemote->suggest_page (p.host, p.screen16.pageId());
 }
 
@@ -1302,7 +1338,9 @@ const clap_plugin_remote_controls remoteExtension { remoteCount, remoteGet };
 
 const void* pluginExtension (const clap_plugin* plugin, const char* id)
 {
+#ifndef ECHELON_SP16
     if (std::strcmp (id, MELODEE_SCREEN_CLAP) == 0 || std::strcmp (id, "sample.screen/1") == 0) return &screenExtension;
+#endif
     if (std::strcmp (id, SIXTEEN_EXT_SCREEN) == 0) return &sixteenExtension;
     if (std::strcmp (id, SIXTEEN_EXT_SCREEN_V1) == 0) return &sixteenV1Extension;
     if (std::strcmp (id, CLAP_EXT_REMOTE_CONTROLS) == 0 || std::strcmp (id, CLAP_EXT_REMOTE_CONTROLS_COMPAT) == 0)
@@ -1312,6 +1350,7 @@ const void* pluginExtension (const clap_plugin* plugin, const char* id)
     if (std::strcmp (id, CLAP_EXT_AUDIO_PORTS) == 0) return &audioExtension;
     if (std::strcmp (id, CLAP_EXT_NOTE_PORTS) == 0) return &noteExtension;
     if (std::strcmp (id, CLAP_EXT_TAIL) == 0) return &tailExtension;
+    if (std::strcmp (id, SIXTEEN_EXT_TRANSPOSE) == 0) return &transposeExtension;
     if (std::strcmp (id, CLAP_EXT_PRESET_LOAD) == 0 || std::strcmp (id, CLAP_EXT_PRESET_LOAD_COMPAT) == 0) return &presetExtension;
     return nullptr;
 }

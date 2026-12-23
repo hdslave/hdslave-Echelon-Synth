@@ -27,7 +27,7 @@ done
 if [ -n "${PAGE:-1}" ]; then
     make -s build/sp16/pagebench16 >/dev/null
     markers=$(arm-linux-gnueabi-nm build/sp16/pagebench16 | awk '$3=="bench_begin" {b=$1} $3=="bench_end" {e=$1} END {if (!b || !e) exit 1; print "begin=" b ",end=" e}')
-    for page in perform-kinetic perform-drag perform-rest steps keys sound whole; do
+    for page in perform-kinetic perform-drag perform-finger perform-rest steps keys sound whole; do
         line=$(qemu-arm -cpu cortex-a9 -L /opt/sp16/sysroot -plugin "build/sp16/count.so,$markers" build/sp16/pagebench16 "$page" 120 2>&1 >/dev/null | grep 'Guest instructions')
         echo "$line" | awk -v m="page-$page" '{ gsub(",", "", $7); gsub(",", "", $9); printf "%-20s average %9.0f, max %9.0f guest instructions a frame (%4.1f %% / %4.1f %% of a 33 ms frame at 1 IPC)\n", m, $7, $9, $7 / 32868000 * 100, $9 / 32868000 * 100 }'
     done

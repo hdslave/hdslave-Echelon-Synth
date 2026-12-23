@@ -8,6 +8,7 @@
 #include "png.h"
 
 #include <sixteen/screen-v1.h>
+#include <sixteen/transpose.h>
 
 #include <cstdarg>
 #include <set>
@@ -34,6 +35,13 @@ void check (bool ok, const char* what, ...)
 }
 
 Library library, hookLibrary;
+
+// The pages both editions' tests go through: the MPC's (0) and the SP-16's (1). The SP-16 build has only its own.
+#ifdef ECHELON_SP16
+constexpr int firstPage = 1;
+#else
+constexpr int firstPage = 0;
+#endif
 
 // The contract's ids (../Plans/echelon-synth-plan.md, "v1 Parameter Contract").
 namespace id
@@ -969,6 +977,93 @@ void testSequencer()
     }
 }
 
+// org.sixteen.transpose/1 (0.4.13): the host's track transpose, kept out of the keys because in Sequence a key picks a
+// step. Every note, chord and step started after a call plays that much higher; what sounds keeps its pitch, offs name
+// the keys as they came, and nothing of it is saved or told to the host.
+void testTranspose()
+{
+    testName = "transpose";
+    constexpr int never = 1000;
+    // Renders 60,000 frames, the call made between two blocks at `callAt`; `state` checks the saved bytes around it.
+    auto play = [&] (const std::vector<Event>& events, int semitones, uint64_t callAt = 0, uint32_t block = 128) {
+        Host host;
+        Instance p (library, &host.clap);
+        const auto* ext = static_cast<const sixteen_plugin_transpose_t*> (p.plugin->get_extension (p.plugin, SIXTEEN_EXT_TRANSPOSE));
+        p.activate();
+        clearOut();
+        if (callAt != 0)
+            p.render (callAt, block, events, L, R);
+        const auto before = p.save();
+        const size_t told = p.sent.size();
+        const int rescans = host.rescans, dirties = host.dirties;
+        if (semitones != never && ext != nullptr)
+            ext->set_transpose (p.plugin, semitones);
+        check (p.save() == before && p.sent.size() == told && host.rescans == rescans && host.dirties == dirties,
+               "a call saves nothing and tells the host nothing");
+        p.render (60000 - callAt, block, events, L, R);
+        return hashOf (L, R);
+    };
+    {
+        Host host;
+        Instance p (library, &host.clap);
+        const auto* ext = static_cast<const sixteen_plugin_transpose_t*> (p.plugin->get_extension (p.plugin, SIXTEEN_EXT_TRANSPOSE));
+        check (ext != nullptr && ext->struct_size >= sizeof (sixteen_plugin_transpose_t) && ext->version == SIXTEEN_TRANSPOSE_VERSION
+                   && ext->set_transpose != nullptr,
+               "org.sixteen.transpose/1");
+        if (ext == nullptr)
+            return;
+        ext->set_transpose (nullptr, 3); // (ignored)
+    }
+    const std::vector<Event> mono { on (100, 60), on (15000, 55), off (22000, 55), off (40000, 60) };
+    const std::vector<Event> monoUp { on (100, 65), on (15000, 60), off (22000, 60), off (40000, 65) };
+    const std::vector<Event> chord { param (0, id::playMode, 1), on (100, 55), on (100, 58), on (9000, 62), off (30000, 55), off (30000, 58), off (41000, 62) };
+    const std::vector<Event> chordDown { param (0, id::playMode, 1), on (100, 48), on (100, 51), on (9000, 55), off (30000, 48), off (30000, 51), off (41000, 55) };
+    // The sequence with every Step Pitch set, `by` semitones up, and steps auditioned by the keys (the same keys).
+    auto sequence = [] (double by, bool runs) {
+        std::vector<Event> e { param (0, id::playMode, 2), param (0, id::seqRun, runs ? 1 : 0), param (0, id::clockDiv, 5) };
+        const double pitch[8] = { 0, 3, 7, -5, 10, -12, 5, 2 };
+        for (uint32_t s = 0; s < 8; ++s)
+            e.push_back (param (0, id::step1Pitch + 3 * s, pitch[s] + by));
+        if (! runs)
+            for (int k = 0; k < 6; ++k)
+                e.push_back (on ((uint64_t) (100 + 9000 * k), 36 + k)), e.push_back (off ((uint64_t) (6000 + 9000 * k), 36 + k));
+        return e;
+    };
+    check (play (busyEvents(), 0) == play (busyEvents(), never) && play (mono, 0) == play (mono, never) && play (chord, 0) == play (chord, never)
+               && play (sequence (0, true), 0) == play (sequence (0, true), never),
+           "0 semitones: to the bit as without the call");
+    check (play (mono, 5) == play (monoUp, never), "Mono: a key sounds as the transposed key");
+    check (play (chord, -7) == play (chordDown, never), "Chord: so do a chord's");
+    check (play (mono, 5) != play (mono, never), "Mono: and not as the key that was sent");
+    check (play (sequence (0, true), 12) == play (sequence (12, true), never), "Sequence: its own steps an octave up");
+    check (play (sequence (0, false), 5) == play (sequence (5, false), never), "Sequence: a key picks the same step, and it sounds 5 semitones up");
+    check (play (sequence (0, false), 5) != play (sequence (0, false), never), "(the audition does move)");
+    // A call while notes are held: they keep their pitch, and their offs still let go of them.
+    const std::vector<Event> held { on (100, 60), off (30000, 60) };
+    check (play (held, 7, 12800) == play (held, never), "Mono: a held note keeps its pitch, and its off ends it");
+    const std::vector<Event> heldChord { param (0, id::playMode, 1), on (100, 55), on (100, 58), off (30000, 55), off (30000, 58) };
+    check (play (heldChord, 7, 12800) == play (heldChord, never), "Chord: so do held notes");
+    // Not a setting of the plug-in's: a state or a preset loaded leaves it, a new instance starts at 0.
+    {
+        Host host;
+        Instance p (library, &host.clap);
+        const auto* ext = static_cast<const sixteen_plugin_transpose_t*> (p.plugin->get_extension (p.plugin, SIXTEEN_EXT_TRANSPOSE));
+        const auto bytes = p.save();
+        p.activate();
+        ext->set_transpose (p.plugin, 5);
+        check (p.load (bytes), "a state loads");
+        clearOut();
+        p.render (60000, 128, mono, L, R);
+        const uint64_t up = hashOf (L, R);
+        Instance q (library, &host.clap);
+        q.load (bytes);
+        q.activate();
+        clearOut();
+        q.render (60000, 128, monoUp, L, R);
+        check (hashOf (L, R) == up, "a state loaded leaves the transpose as it was");
+    }
+}
+
 void testRates()
 {
     testName = "rates";
@@ -997,6 +1092,22 @@ void testTail()
     const auto* tail = static_cast<const clap_plugin_tail*> (p.plugin->get_extension (p.plugin, CLAP_EXT_TAIL));
     check (tail != nullptr && tail->get (p.plugin) > 48000, "a tail of over a second (%u)", tail != nullptr ? tail->get (p.plugin) : 0);
 }
+#ifdef ECHELON_SP16
+// What only an MPC host uses is not in the SP-16 build: no MPC page under either of its names, whatever the host offers.
+void testScreen (const std::string&)
+{
+    testName = "screen";
+    Host host;
+    Instance a (library, &host.clap);
+    check (a.plugin->get_extension (a.plugin, MELODEE_SCREEN_CLAP) == nullptr && a.plugin->get_extension (a.plugin, "sample.screen/1") == nullptr,
+           "no MPC page in the SP-16 build");
+    a.activate();
+    clearOut();
+    a.render (4800, 128, { on (0, 60) }, L, R, nullptr);
+    check (peakOf (L) > 0.01f && host.redraws == 0 && host.keyCalls == 0, "and nothing asked of the MPC's screen host (%d redraws, %d keys)",
+           host.redraws, host.keyCalls);
+}
+#else
 // The MPC's page (melodee.screen/1): it draws, answers the wheel, Push, Shift+Push and Minus / Plus, names K1-K3 on
 // every page, tells the host what it changes and plays what it presses; a partial repaint equals a whole one; at rest it
 // asks for no paint.
@@ -1445,12 +1556,14 @@ void testScreen (const std::string& folder)
            "sample.screen-host/1: paints asked for, and a held Drone takes ERASE through its keys() (%u)", sampleSdk.keys);
 }
 
+#endif
+
 // Both pages: a Push or tap that cycles the model while a Drone is held sounds the Drone on the new model, where it
 // was; it plays no audition note (which would move it to C4). The same as the host setting the model.
 void testDroneAudition()
 {
     testName = "drone audition";
-    for (int device = 0; device < 2; ++device)
+    for (int device = firstPage; device < 2; ++device)
     {
         std::vector<float> out[2];
         for (int run = 0; run < 2; ++run)
@@ -1500,7 +1613,7 @@ void testDroneAudition()
 void testPingPulse()
 {
     testName = "ping pulse";
-    for (int device = 0; device < 2; ++device)
+    for (int device = firstPage; device < 2; ++device)
     {
         std::vector<uint32_t> seen[2];
         for (int run = 0; run < 2; ++run)
@@ -1731,6 +1844,16 @@ void testSp16 (const std::string& folder)
         check (p1.param_ids[0] == a.id ("Step 1 Pitch") && std::strcmp (p1.page_name, "STEP 01") == 0, "page 1 is STEP 01");
         partialIsWhole ("STEPS");
     }
+    // The tab in view tapped again shows its page again: the host's encoders may have moved since (SPEC 6.2).
+    {
+        const int s0 = host.suggests;
+        check (tap (232 + 79 + 30, 20) && host.suggests == s0 + 1 && host.suggested == 1, "the tab in view: suggest_page again");
+        tap (232 + 3 * 79 + 30, 20);
+        const int s1 = host.suggests;
+        check (tap (8 + 50, 44 + 16) && host.suggests == s1 + 1 && host.suggested == 3, "the bank in view: suggest_page again");
+        tap (232 + 79 + 30, 20);
+        check (host.suggests == s1 + 2 && host.suggested == 1, "and one for a tab that moves");
+    }
     // Picking a step: the page's encoders follow it (changed()), by tap and by SELECT.
     {
         const int c0 = host.remoteChanges;
@@ -1775,6 +1898,55 @@ void testSp16 (const std::string& folder)
         paired ("copy, paste, undo");
     }
 
+    // A finger's place drifts during a tap (SPEC 9.9): let go within 25 pixels of where it went down, the control it went
+    // down on acts, over its neighbour too; further away nothing does; never the neighbour.
+    {
+        auto drift = [&] (int x, int y, int dx, int dy) {
+            touch (SIXTEEN_TOUCH_DOWN, x, y);
+            touch (SIXTEEN_TOUCH_MOVE, x + dx / 2, y + dy / 2);
+            touch (SIXTEEN_TOUCH_UP, x + dx, y + dy);
+            now += 60;
+            block();
+        };
+        drift (232 + 30, 38, 0, 20); // the PERFORM tab, let go in the field's rows
+        check (host.suggested == 0, "a tab let go just under the rail still opens (page %u)", host.suggested);
+        const double model = a.value ("Model"), mode = a.value ("Play Mode");
+        drift (100, 44 + 38, 0, 20); // MODEL, let go over PLAY MODE
+        check (a.value ("Model") == model + 1.0 && a.value ("Play Mode") == mode, "MODEL let go 20 pixels on, over PLAY MODE: MODEL (%g, %g)",
+               a.value ("Model"), a.value ("Play Mode"));
+        drift (100, 44 + 38, 0, 60);
+        drift (100, 44 + 38, 0, 26);
+        drift (230, 44 + 38, 26, 0);
+        check (a.value ("Model") == model + 1.0 && a.value ("Play Mode") == mode, "let go further away: nothing, the neighbour least of all (%g, %g)",
+               a.value ("Model"), a.value ("Play Mode"));
+        drift (240, 44 + 20, 24, 0); // MODEL, let go in the XY field
+        check (a.value ("Model") == model + 2.0, "MODEL let go in the XY field: MODEL (%g)", a.value ("Model"));
+        set ({ { "Model", model } });
+        tap (232 + 3 * 79 + 30, 20); // SOUND
+        drift (8 + 50, 44 + 36 + 30, 0, 24); // FILTERS, let go over LFO's row
+        check (host.suggested == 5, "a bank let go over the next row: the bank it went down on (page %u)", host.suggested);
+        drift (8 + 110, 44 + 36 + 16, 24, 0); // and over ENVELOPE beside it
+        check (host.suggested == 5, "a bank let go over the one beside it (page %u)", host.suggested);
+        tap (8 + 50, 44 + 16); // VOICE
+        tap (232 + 79 + 30, 20); // STEPS
+        drift (8 + 96 * 4 + 88, 150, 12, 0); // step 5's edge, let go over step 6
+        check (page (1).param_ids[0] == a.id ("Step 5 Pitch"), "a step let go over the next: the step it went down on");
+        tap (232 + 30, 20);
+        // REL DRONE goes with the Drone: let go of while the finger was down, there is nothing to press.
+        set ({ { "Env Mode", 2.0 } });
+        tap (100, 44 + 3 * 45 + 20); // AUDITION: LATCH DRONE
+        block (4800);
+        render();
+        check (touch (SIXTEEN_TOUCH_DOWN, 552 + 2 * 76 + 30, 20), "a held Drone: REL DRONE takes a touch");
+        set ({ { "Env Mode", 1.0 } });
+        block (4800);
+        render();
+        const int p0 = host.processes;
+        touch (SIXTEEN_TOUCH_UP, 552 + 2 * 76 + 30, 20);
+        check (host.processes == p0, "REL DRONE after the Drone let go presses nothing");
+        block (48000);
+    }
+
     // PERFORM's XY field: one pair of gestures from finger down to finger up, mark_dirty only at the end.
     {
         tap (232 + 30, 20);
@@ -1793,9 +1965,35 @@ void testSp16 (const std::string& folder)
         check (std::fabs (a.value ("Spread") - 0.5) < 1e-6 && std::fabs (a.value ("Character") - 86.0 / 129.0) < 1e-6, "Spread across, Character up (%.4f %.4f)",
                a.value ("Spread"), a.value ("Character"));
         partialIsWhole ("PERFORM mid-drag");
+        // Its two values stand in the field while the finger is down, in the top corner away from it.
+        {
+            const int plateLeft = 256 + 52, plateRight = 256 + 500 - 212, plateTop = 44 + 18;
+            auto plate = [&] (int x0) {
+                render();
+                std::vector<uint32_t> t;
+                for (int y = plateTop; y < plateTop + 48; ++y)
+                    t.insert (t.end(), pixels.begin() + (size_t) y * S + x0, pixels.begin() + (size_t) y * S + x0 + 212);
+                return t;
+            };
+            auto whites = [] (const std::vector<uint32_t>& t) { return std::count (t.begin(), t.end(), 0xffffffffu); };
+            touch (SIXTEEN_TOUCH_MOVE, 308 + 60, 100);
+            shot ("perform-drag-left");
+            const auto right60 = plate (plateRight), left60 = plate (plateLeft);
+            partialIsWhole ("PERFORM, the drag at the left");
+            touch (SIXTEEN_TOUCH_MOVE, 308 + 400, 100);
+            shot ("perform-drag");
+            const auto right400 = plate (plateRight), left400 = plate (plateLeft);
+            partialIsWhole ("PERFORM, the drag at the right");
+            check (whites (right60) > 100 && whites (left400) > 100 && right60 != right400 && left60 != left400,
+                   "the values stand on the side away from the finger (%d and %d white pixels)", (int) whites (right60), (int) whites (left400));
+            touch (SIXTEEN_TOUCH_MOVE, 308 + 401, 100);
+            check (plate (plateLeft) != left400, "and follow it");
+        }
         touch (SIXTEEN_TOUCH_MOVE, 2000, -50); // past the field: held at its edges
         check (a.value ("Spread") == 1.0 && a.value ("Character") == 1.0, "a drag past the field holds at the edges");
+        render();
         touch (SIXTEEN_TOUCH_UP, 2000, -50);
+        partialIsWhole ("PERFORM, the finger just up");
         block();
         check (a.sent.size() >= 2 && a.sent[a.sent.size() - 2].type == CLAP_EVENT_PARAM_GESTURE_END
                    && a.sent.back().type == CLAP_EVENT_PARAM_GESTURE_END,
@@ -2052,6 +2250,74 @@ void testSp16 (const std::string& folder)
     }
 }
 
+// The SP-16's page draws only what shows a value that moved (0.4.13): whichever parameter the host moves, on every tab
+// and in every Play Mode, what is left of the last picture and what is drawn again make the whole picture.
+void testSp16Values()
+{
+    testName = "sp16 values";
+    Host host;
+    Instance a (library, &host.clap);
+    a.activate();
+    const auto* ext = static_cast<const sixteen_plugin_screen_t*> (a.plugin->get_extension (a.plugin, SIXTEEN_EXT_SCREEN));
+    if (ext == nullptr)
+        return;
+    constexpr int W = 780, H = 285;
+    std::vector<uint32_t> pixels ((size_t) W * H, 0), fresh ((size_t) W * H, 0);
+    sixteen_screen_surface_t surface { sizeof (sixteen_screen_surface_t), SIXTEEN_SCREEN_VERSION, pixels.data(), W, H, W, 0, 1000 };
+    sixteen_screen_rect_t dirty[SIXTEEN_SCREEN_MAX_DIRTY] {};
+    auto set = [&] (uint32_t id, double value) {
+        clearOut();
+        a.render (128, 128, { param (a.framesDone, id, value) }, L, R, nullptr);
+        surface.now_ms += 3;
+    };
+    int moved = 0;
+    std::string stale;
+    auto same = [&] (const char* what) {
+        const std::vector<uint32_t> before = pixels;
+        ext->render (a.plugin, &surface, false, dirty, SIXTEEN_SCREEN_MAX_DIRTY);
+        moved += pixels != before;
+        surface.pixels = fresh.data();
+        ext->render (a.plugin, &surface, true, dirty, SIXTEEN_SCREEN_MAX_DIRTY);
+        surface.pixels = pixels.data();
+        if (pixels != fresh)
+            stale += std::string (stale.empty() ? "" : ", ") + what, pixels = fresh;
+    };
+    ext->on_open (a.plugin, W, H);
+    ext->render (a.plugin, &surface, true, dirty, SIXTEEN_SCREEN_MAX_DIRTY);
+#ifdef ECHELON_SP16
+    const int tabs = 1; // (PERFORM alone, the tab that picks what it draws: the emulated processor is slow)
+#else
+    const int tabs = 4;
+#endif
+    for (int tab = 0; tab < tabs; ++tab)
+    {
+        ext->touch (a.plugin, SIXTEEN_TOUCH_DOWN, 232 + tab * 79 + 30, 20);
+        ext->touch (a.plugin, SIXTEEN_TOUCH_UP, 232 + tab * 79 + 30, 20);
+        surface.now_ms += 60;
+        ext->render (a.plugin, &surface, false, dirty, SIXTEEN_SCREEN_MAX_DIRTY);
+        for (int mode = 0; mode < 3; ++mode)
+        {
+            set (id::playMode, mode);
+            same ("Play Mode");
+            for (uint32_t i = 0; i < a.params->count (a.plugin); ++i)
+            {
+                clap_param_info info {};
+                a.params->get_info (a.plugin, i, &info);
+                double was = 0.0;
+                a.params->get_value (a.plugin, info.id, &was);
+                if (info.id == id::playMode)
+                    continue;
+                set (info.id, was == info.max_value ? info.min_value : info.max_value);
+                same (info.name);
+                set (info.id, was);
+                same (info.name);
+            }
+        }
+    }
+    check (stale.empty(), "a value that moved is drawn wherever it shows (stale after: %s)", stale.c_str());
+    check (moved > 50 * tabs, "(the values do show: %d pictures changed)", moved);
+}
+
 int main (int argc, char** argv)
 {
     if (argc < 3 || ! library.load (argv[1]) || ! hookLibrary.load (argv[2]))
@@ -2079,8 +2345,10 @@ int main (int argc, char** argv)
     testRates();
     testTail();
     testSequencer();
+    testTranspose();
     testScreen (argc > 3 ? argv[3] : "");
     testSp16 (argc > 3 ? argv[3] : "");
+    testSp16Values();
     testDroneAudition();
     testPingPulse();
     std::printf ("host: %d checks, %d failed\n", checks, failures);

@@ -35,6 +35,10 @@ constexpr float slotAttackSeconds = 0.002f, stealSeconds = 0.003f;
 // fades the oscillators out over switchSeconds, takes effect at the next control tick and fades them back in; F1's
 // Mode crosses from one output to the other over filterBlendSeconds. Both fades are S-shaped (smoothstep).
 constexpr float switchSeconds = 0.002f, filterBlendSeconds = 0.003f, topRampSeconds = 0.001f, pitchKnobSeconds = 0.003f;
+// How long after Character's knob last moved the short delay and Metal's FM depth still ramp from sample to sample
+// (0.4.13): the time the delay's glide takes to arrive. With an LFO or the envelope on Character it never does, and they
+// go back to a step a tick then.
+constexpr float characterRampSeconds = 0.5f;
 // A slot fades out between topFadeLowHz and topFadeHighHz (both brought under 0.42 of the rate at low rates) instead of
 // playing on at 0.45 of the rate, where it only folds back into the band. Reed's triangles' corners are band-limited
 // (two-point polyBLAMP) on slots over cornerLowHz, fully from cornerHighHz; under it the triangles are as they were.
@@ -188,6 +192,7 @@ public:
         topFadeScale = 1.0f / (topFadeHigh - topFadeLow);
         cornerLow = cornerLowHz / rate, cornerHigh = cornerHighHz / rate, cornerScale = 1.0f / (cornerHigh - cornerLow);
         topStep = 1.0f / std::max (1.0f, topRampSeconds * rate);
+        characterRampTop = (int) (characterRampSeconds * rate) / tickFrames;
         for (int s = 0; s < slotCount; ++s) // Grain's window rates: the sample rate's alone
             grainInc[s] = (float) ((double) grainLowHz * std::pow ((double) grainRateStep, (double) s) / rate);
         frameNow = 0;
@@ -239,6 +244,7 @@ public:
         keyTrackNow = lastNote;
         chordNormNow = chordNorm[slotsSounding()];
         lfoSlewed = lfoRaw (frameNow);
+        characterNow = knob[ParamId::character], characterRampTicks = 0; // before the short delay's time, which follows it
         combDelayNow = combDelayTarget();
         for (int i = 0; i < smoothCount; ++i)
         {
@@ -298,6 +304,7 @@ public:
         f1Blending = false, f1Blend = f1HighPass ? 1.0f : 0.0f;
         f1CutoffNow = knob[ParamId::f1Cutoff], f2CutoffNow = knob[ParamId::f2Cutoff];
         tuneNow = knob[ParamId::tune], spreadNow = knob[ParamId::spread];
+        characterNow = knob[ParamId::character], characterRampTicks = 0;
         restartDue = 0;
         finishSwitch();
         unheardBefore = snapDue = true;
@@ -309,6 +316,12 @@ public:
     }
 
     // --- Notes ------------------------------------------------------------------------------------------------
+    // The host's track transpose (0.4.13, sp16plugins SPEC 4.10), in semitones: every note, chord and step started from
+    // now on plays that much higher, the sequence's and the pages' own among them. What sounds keeps its pitch, and the
+    // offs and chokes still name the keys as they came. Not a parameter: never saved, 0 until a host says otherwise.
+    void setTranspose (int semitones) { transpose = semitones < -127 ? -127 : semitones > 127 ? 127 : semitones; }
+    int transposeNow() const { return transpose; }
+
     void noteOn (int key, float velocity, int channel = 0, int32_t noteId = -1)
     {
         if (key < 0 || key > 127)
@@ -319,9 +332,9 @@ public:
         if (sequenceMode())
             audition (address, v);
         else if (! chordMode())
-            monoOn (address, v, (float) key);
+            monoOn (address, v, shifted ((float) key, transpose));
         else
-            chordOn (Owner::midi, address, -1, (float) key, v);
+            chordOn (Owner::midi, address, -1, shifted ((float) key, transpose), v);
         controlDue = true;
     }
 
@@ -330,9 +343,9 @@ public:
         const NoteAddress address { key, channel, noteId };
         if (! chordMode())
         {
-            const bool top = removeMono ([&] (NoteAddress held) { return address.matches (held); });
+            const bool top = removeMono ([&] (const NoteAddress& held) { return address.matches (held); });
             if (top && monoCount > 0 && drone != DroneState::latched)
-                pitchTarget = lastNote = pitchOfKey (monoNotes[monoCount - 1].key); // back to the held note, no new attack
+                pitchTarget = lastNote = pitchOfHeld(); // back to the held note, no new attack
         }
         else
             for (auto& s : slot)
@@ -353,7 +366,7 @@ public:
         }
         if (! chordMode())
         {
-            const bool sounding = removeMono ([&] (NoteAddress held) { return address.matches (held); });
+            const bool sounding = removeMono ([&] (const NoteAddress& held) { return address.matches (held); });
             const bool panelDrone = droneNote.channel == -1 && address.key == droneNote.key && address.noteId == -1;
             if (drone == DroneState::latched && droneNote.key >= 0 && (address.matches (droneNote) || panelDrone))
             {
@@ -363,7 +376,7 @@ public:
             else if (sounding && drone != DroneState::latched)
             {
                 if (monoCount > 0)
-                    pitchTarget = lastNote = pitchOfKey (monoNotes[monoCount - 1].key);
+                    pitchTarget = lastNote = pitchOfHeld();
                 else
                     chokeVoice();
             }
@@ -454,7 +467,7 @@ public:
             playModeReport = true;
             switchOscillators();
         }
-        chordOn (Owner::plate, {}, plate, platePitch (plate), knob[ParamId::stepVelocity (plate)]);
+        chordOn (Owner::plate, {}, plate, shifted (platePitch (plate), transpose), knob[ParamId::stepVelocity (plate)]);
         ++triggerCount;
         controlDue = true;
     }
@@ -481,8 +494,8 @@ public:
     {
         if (! droneMode() || drone == DroneState::latched)
             return;
-        const int key = haveNote ? (int) lastNote : initRootNote;
-        latchDrone ({ key }, (float) key, 1.0f);
+        const int key = haveNote ? (int) lastNote - lastShift : initRootNote; // as it was played, before its transpose
+        latchDrone ({ key }, shifted ((float) key, transpose), 1.0f);
     }
     void springPing()
     {
@@ -495,13 +508,14 @@ public:
     {
         if (g == Gate::rest)
             return;
+        note = shifted (note, transpose);
         ++triggerCount;
         const bool voice = g == Gate::voice || g == Gate::both, perc = g == Gate::perc || g == Gate::both;
         if (voice && drone == DroneState::armed)
             latchDrone ({}, note, velocity, false); // the sequencer latches without a key to choke
         else if (voice)
         {
-            pitchTarget = lastNote = note, haveNote = true;
+            pitchTarget = lastNote = note, lastShift = transpose, haveNote = true;
             if (drone == DroneState::latched)
                 droneNote = {}; // the latch moves to the step's pitch, as for a new note
             triggerEnv (velocity);
@@ -569,14 +583,16 @@ public:
     bool oscillatorsSwitching() const { return switching != Switch::none; } // a Model or Play Mode change fading through
     bool filterCrossing() const { return f1Blending; }                      // F1's Mode crossing over
     bool oscillatorsInChord() const { return chordBuilt; }                  // the oscillators play Chord's slots
-    bool controlsGliding() const                     // a cutoff, Tune, Spread, Mixer Drive or Reso Comp on its way
+    bool controlsGliding() const                     // a cutoff, Tune, Spread, Character, Mixer Drive or Reso Comp on its way
     {
         return f1CutoffNow != knob[ParamId::f1Cutoff] || f2CutoffNow != knob[ParamId::f2Cutoff] || tuneNow != knob[ParamId::tune]
-               || spreadNow != knob[ParamId::spread] || smooth[smoothDrive].start != driveGain
+               || spreadNow != knob[ParamId::spread] || characterNow != knob[ParamId::character] || smooth[smoothDrive].start != driveGain
                || smooth[smoothDrivePost].start != drivePost || compDrySmooth.start != compDry || compLowSmooth.start != compLow;
     }
     float slotTopGain (int s) const { return topNow[s]; }                   // the top fade's gain on a slot, now
     bool resoCompWorking() const { return compWorking; }                   // Reso Comp's shelf runs (0.4.8)
+    float characterKnobNow() const { return characterNow; }                 // Character's knob, gliding (0.4.13)
+    bool shortDelayRamping() const { return characterRampTicks > 0; }       // the short delay and the FM depth go from sample to sample
     bool voiceEnded() const { return voiceIdle(); }                         // nothing sounds but the spring
     uint32_t latchedPlates() const
     {
@@ -676,12 +692,17 @@ private:
                    && (noteId == -1 || noteId == voice.noteId);
         }
     };
+    struct HeldNote : NoteAddress // a key on the Mono stack, with the transpose it started with
+    {
+        int shift = 0;
+    };
     struct Slot
     {
         Owner owner = Owner::none;
         bool held = false;
         int plate = -1;
         NoteAddress address;
+        int shift = 0;      // the transpose it started with (a latched plate's pitch goes on following its Step Pitch)
         float note = 60.0f; // the note this slot is to play (for a steal, the incoming one)
         float soundNote = 60.0f; // the pitch it sounds now
         float gain = 0.0f;
@@ -712,8 +733,9 @@ private:
     int64_t frameNow = 0;
 
     // Notes and gates.
-    NoteAddress monoNotes[monoStackSize] {};
+    HeldNote monoNotes[monoStackSize] {};
     int monoCount = 0;
+    int transpose = 0, lastShift = 0; // the host's now, and the one the last note started with
     float pitchTarget = (float) initRootNote, pitchNow = (float) initRootNote, lastNote = (float) initRootNote;
     bool haveNote = false;
     DroneState drone = DroneState::off;
@@ -782,6 +804,10 @@ private:
     float comb[combSize] {};
     int combWrite = 0;
     float combDelayNow = 0.0f, combMix = 0.0f;
+    // While Character's knob moves (characterRampTicks, ticks left): where the short delay's time and mix and the FM depth
+    // start this tick.
+    float combDelayFrom = 0.0f, combMixFrom = 0.0f, fmFrom = 0.0f;
+    int characterRampTicks = 0, characterRampTop = 1500;
     float oscNorm = 1.0f / slotCount, chordNormNow = chordLevel;
     float slotAttackStep = 0.0f, stealStep = 0.0f;
     bool oscRestTick = false;
@@ -792,6 +818,7 @@ private:
     float f1Blend = 0.0f, f1BlendStep = 0.0f; // F1's output from low pass (0) to high pass (1) while its Mode crosses over
     float f1CutoffNow = 1.0f, f2CutoffNow = 1.0f; // the cutoff knobs, gliding
     float tuneNow = 0.0f, spreadNow = 0.0f, pitchKnobCoef = 1.0f; // Tune and Spread, gliding
+    float characterNow = 0.0f; // Character's knob, gliding (its LFO and envelope routes are added to it as they are)
     float driveGain = 1.0f, drivePost = mixHeadroom;
     float kneeRes[2] {};       // Filter Style's knee in F1 and F2, with Filter Drive and over Resonance, before the cutoff
     double compGain = 1.0;     // Reso Comp: the low end's gain, sqrt of the shelf's lift
@@ -860,6 +887,17 @@ private:
     // --- Knob helpers ---------------------------------------------------------------------------------------------
     bool droneMode() const { return envMode() == EnvMode::drone && ! chordMode(); }
     float platePitch (int plate) const { return (float) initRootNote + knob[ParamId::stepPitch (plate)]; }
+    // A pitch `shift` semitones on, held within the keys' 0 to 127 (one outside them already goes no further out). With
+    // no transpose it comes back as it is, to the bit. Out of line, and calling nothing, as glideComp.
+    ECHELON_APART static float shifted (float pitch, int shift)
+    {
+        if (shift == 0)
+            return pitch;
+        const float moved = pitch + (float) shift;
+        if (shift > 0)
+            return moved <= 127.0f ? moved : pitch > 127.0f ? pitch : 127.0f;
+        return moved >= 0.0f ? moved : pitch < 0.0f ? pitch : 0.0f;
+    }
     float perSample (double secondsToFall60dB) const // a per-sample multiplier that falls 60 dB in this time
     {
         return (float) std::exp (std::log (0.001) / std::max (1.0, secondsToFall60dB * rate));
@@ -1103,6 +1141,31 @@ private:
         tuneNow = fromRest ? knob[ParamId::tune] : glideTo (tuneNow, knob[ParamId::tune], pitchKnobCoef, 1.0e-5f);
         spreadNow = fromRest ? knob[ParamId::spread] : glideTo (spreadNow, knob[ParamId::spread], pitchKnobCoef, 1.0e-6f);
     }
+    // Character's knob glides as the levels do (0.4.13): the fold, the FM and pulse width depths and the short delay's
+    // mix followed a dragged or stepped knob at once, a click at each move. Run before the short delay's time, which
+    // follows it. While it moves, and until the delay has arrived, the short delay ramps from sample to sample
+    // (shortDelayRamped): held for a tick and then moved, its read place jumped 3,000 times a second and the feedback
+    // repeated every jump. So does Metal's FM depth (rampModulation), whose steps a tick apart are a step in every
+    // carrier's phase. `atOnce`: nothing is heard to step. Out of line, and calling nothing, as glideComp.
+    ECHELON_APART void glideCharacter (bool atOnce)
+    {
+        const float target = knob[ParamId::character];
+        if (atOnce)
+        {
+            characterNow = target;
+            characterRampTicks = 0;
+            return;
+        }
+        if (characterNow != target)
+        {
+            const float next = characterNow + (target - characterNow) * smoothCoef;
+            characterNow = std::fabs (target - next) < 1.0e-6f ? target : next;
+            characterRampTicks = characterRampTop;
+        }
+        else if (characterRampTicks > 0)
+            characterRampTicks = combDelayFrom == combDelayNow && combMixFrom == combMix ? 0 : characterRampTicks - 1;
+        combDelayFrom = combDelayNow, combMixFrom = combMix, fmFrom = fmIndex; // where the tick just ended left them
+    }
     // At a control tick: the switch is done at once if the voice has ended, else the new model starts here, faded in.
     __attribute__ ((noinline)) void tickSwitch()
     {
@@ -1237,13 +1300,14 @@ private:
     void monoOn (NoteAddress address, float velocity, float pitch, Gate g = Gate::both)
     {
         // A retrigger of the same address moves to the top. Distinct note IDs can hold the same key independently.
-        removeMono ([&] (NoteAddress held) { return address == held; });
+        removeMono ([&] (const NoteAddress& held) { return address == held; });
         if (monoCount == monoStackSize)
         {
             std::move (monoNotes + 1, monoNotes + monoCount, monoNotes);
             --monoCount;
         }
-        monoNotes[monoCount++] = address;
+        HeldNote& held = monoNotes[monoCount++];
+        static_cast<NoteAddress&> (held) = address, held.shift = lastShift = transpose;
         lastNote = pitch, haveNote = true;
         const bool voice = g != Gate::perc, perc = g != Gate::voice;
         if (drone == DroneState::latched)
@@ -1275,8 +1339,14 @@ private:
         gate = true;
     }
 
-    // A held key's pitch: its own, or in Sequence the step its pad auditions (quantized, an octave a bank).
-    float pitchOfKey (int key) const { return sequenceMode() ? auditionPitch (key) : (float) key; }
+    // The pitch of the key on top of the Mono stack: its own, or in Sequence the step its pad auditions (quantized, an
+    // octave a bank), with the transpose it started with.
+    float pitchOfHeld()
+    {
+        const HeldNote& held = monoNotes[monoCount - 1];
+        lastShift = held.shift;
+        return shifted (sequenceMode() ? auditionPitch (held.key) : (float) held.key, held.shift);
+    }
     float auditionPitch (int key) const
     {
         const PadKey pad = padOf (key);
@@ -1291,7 +1361,7 @@ private:
         Gate g = gateOf (step);
         if (g == Gate::rest)
             g = Gate::voice;
-        monoOn (address, velocity * knob[ParamId::stepVelocity (step)], auditionPitch (address.key), g);
+        monoOn (address, velocity * knob[ParamId::stepVelocity (step)], shifted (auditionPitch (address.key), transpose), g);
     }
 
     void armDrone()
@@ -1300,8 +1370,10 @@ private:
         // Choosing Drone with a key held latches at once, at that key's pitch (D1).
         if (monoCount > 0)
         {
-            const auto address = monoNotes[monoCount - 1];
-            latchDrone (address, pitchOfKey (address.key), envPeak > 0.2f ? (envPeak - 0.2f) / 0.8f : 1.0f);
+            const NoteAddress address = monoNotes[monoCount - 1];
+            const float pitch = pitchOfHeld();
+            latchDrone (address, pitch, envPeak > 0.2f ? (envPeak - 0.2f) / 0.8f : 1.0f);
+            lastShift = monoNotes[monoCount - 1].shift; // the key's own, not the host's now
         }
     }
 
@@ -1311,7 +1383,7 @@ private:
     {
         drone = DroneState::latched;
         droneNote = address;
-        pitchTarget = lastNote = pitch, haveNote = true;
+        pitchTarget = lastNote = pitch, lastShift = transpose, haveNote = true;
         const float peak = velocityGain (velocity);
         triggerEnv (velocity); // before the hold starts: it asks whether the oscillators were silent
         holdPeak = holdStage == Stage::attack ? std::max (holdPeak, peak) : peak;
@@ -1382,8 +1454,9 @@ private:
         Slot& s = *use;
         const int index = (int) (use - slot);
         const bool firstHeld = ! heldBesides (use);
-        const bool sameNote = s.owner == owner && s.address == address && s.plate == plate;
-        s.owner = owner, s.address = address, s.plate = plate, s.note = note;
+        // (Under another transpose the same key is another pitch: it fades over to it as a stolen slot does.)
+        const bool sameNote = s.owner == owner && s.address == address && s.plate == plate && s.shift == transpose;
+        s.owner = owner, s.address = address, s.plate = plate, s.note = note, s.shift = lastShift = transpose;
         s.held = true;
         s.age = ++slotAge;
         if (sameNote)
@@ -1884,10 +1957,11 @@ private:
         pitchNow = glideTo (pitchNow, pitchTarget, glideCoef, 1.0e-4f);
         keyTrackNow = glideTo (keyTrackNow, lastNote, keyTrackCoef, 1.0e-4f);
         chordNormNow = glideTo (chordNormNow, chordNorm[slotsSounding()], chordNormCoef, 1.0e-6f);
+        const bool fromRest = quietTicks >= quietTicksToRest;
+        glideCharacter (fromRest || snapDue);
         combDelayNow = glideTo (combDelayNow, combDelayTarget(), combCoef, 1.0e-3f);
         // Level ramps for this tick. From rest (silent for quietTicksToRest ticks, the tank cleared) they take their
         // targets at once: nothing sounds to step, so settings sent with a note from silence are in place for it.
-        const bool fromRest = quietTicks >= quietTicksToRest;
         for (int i = 0; i < smoothCount; ++i)
         {
             Smoothed& s = smooth[i];
@@ -1922,7 +1996,7 @@ private:
     }
     float character() const
     {
-        const float c = knob[ParamId::character] + knob[ParamId::lfoToCharacter] * lfoSlewed + knob[ParamId::envToCharacter] * envLevel;
+        const float c = characterNow + knob[ParamId::lfoToCharacter] * lfoSlewed + knob[ParamId::envToCharacter] * envLevel;
         return c < 0.0f ? 0.0f : c > 1.0f ? 1.0f : c;
     }
 
@@ -1936,7 +2010,7 @@ private:
         snapDue = false;
         if (snap)
             f1CutoffNow = knob[ParamId::f1Cutoff], f2CutoffNow = knob[ParamId::f2Cutoff], tuneNow = knob[ParamId::tune],
-            spreadNow = knob[ParamId::spread];
+            spreadNow = knob[ParamId::spread], characterNow = knob[ParamId::character], characterRampTicks = 0;
         if (gatherDue && ! chordBuilt)
             gatherUnison();
         gatherDue = false;
@@ -1997,7 +2071,7 @@ private:
                 if (sl.owner == Owner::none)
                     continue;
                 if (sl.owner == Owner::plate && sl.ramp != Ramp::steal && sl.ramp != Ramp::waiting)
-                    sl.note = sl.soundNote = platePitch (sl.plate); // a latched key follows its Step Pitch live
+                    sl.note = sl.soundNote = shifted (platePitch (sl.plate), sl.shift); // a latched key follows its Step Pitch live
                 setSlotHz (s, 440.0f * dsp::exp2 ((sl.soundNote + pitchMod - 69.0f) / 12.0f));
             }
             modInc = std::min (440.0f * dsp::exp2 ((lastNote + pitchMod - 69.0f) / 12.0f) * metalModRatio / rate, 0.45f);
@@ -2144,15 +2218,19 @@ private:
         float mod[tickFrames];
         if (built == Model::metal)
         {
+            const bool ramped = characterRampTicks > 0;
+            const float depth = ramped ? 1.0f : fmIndex;
             float p = modPhase;
             for (uint32_t i = 0; i < n; ++i)
             {
-                mod[i] = fmIndex * dsp::sinTurns (p);
+                mod[i] = depth * dsp::sinTurns (p);
                 p += modInc;
                 if (p >= 1.0f)
                     p -= 1.0f;
             }
             modPhase = p;
+            if (ramped)
+                rampModulation (mod, n);
         }
         // Organ, Strings and Drone: their slots add into steps at twice the rate, brought back to it after.
         const bool twiceRate = twiceRateModel (built);
@@ -2229,7 +2307,12 @@ private:
         if (twiceRate)
             down.run (twice, out, n);
         if (built == Model::noise || built == Model::grain)
-            shortDelay (out, n);
+        {
+            if (characterRampTicks > 0)
+                shortDelayRamped (out, n);
+            else
+                shortDelay (out, n);
+        }
         const float norm = oscNorm;
         if (switching == Switch::none)
             for (uint32_t i = 0; i < n; ++i)
@@ -3282,6 +3365,39 @@ private:
         const float mix = combMix;
         for (uint32_t i = 0; i < n; ++i)
         {
+            const int a = (combWrite - whole) & (combSize - 1), b = (a - 1) & (combSize - 1);
+            const float delayed = comb[a] + (comb[b] - comb[a]) * frac;
+            const float y = x[i] + 0.78f * delayed;
+            comb[combWrite] = y;
+            combWrite = (combWrite + 1) & (combSize - 1);
+            x[i] = x[i] + mix * (0.4f * y - x[i]);
+        }
+    }
+    // Metal's modulator at full depth, brought to the FM depth while Character's knob moves (0.4.13, glideCharacter): a
+    // straight line across the tick, as shortDelayRamped.
+    ECHELON_APART void rampModulation (float* mod, uint32_t n)
+    {
+        const float step = (fmIndex - fmFrom) * (1.0f / (float) tickFrames);
+        const int into = (int) (frameNow % tickFrames) + 1;
+        for (uint32_t i = 0; i < n; ++i)
+            mod[i] *= fmFrom + step * (float) (into + (int) i);
+    }
+    // The Short Delay while Character's knob moves (0.4.13, glideCharacter): its time and mix go in a straight line
+    // across the tick, counted from the tick's first frame, so where a block or an event splits it decides nothing. Out
+    // of line, and calling nothing, as glideComp: with the knob still the loop above plays, to the bit.
+    ECHELON_APART void shortDelayRamped (float* x, uint32_t n)
+    {
+        const float top = (float) (combSize - 2);
+        const float from = combDelayFrom < 1.0f ? 1.0f : combDelayFrom > top ? top : combDelayFrom;
+        const float to = combDelayNow < 1.0f ? 1.0f : combDelayNow > top ? top : combDelayNow;
+        const float step = (to - from) * (1.0f / (float) tickFrames), mixStep = (combMix - combMixFrom) * (1.0f / (float) tickFrames);
+        const int into = (int) (frameNow % tickFrames) + 1;
+        for (uint32_t i = 0; i < n; ++i)
+        {
+            const float at = (float) (into + (int) i);
+            const float d = from + step * at, mix = combMixFrom + mixStep * at;
+            const int whole = (int) d;
+            const float frac = d - (float) whole;
             const int a = (combWrite - whole) & (combSize - 1), b = (a - 1) & (combSize - 1);
             const float delayed = comb[a] + (comb[b] - comb[a]) * frac;
             const float y = x[i] + 0.78f * delayed;

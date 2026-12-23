@@ -8,7 +8,8 @@
 // both resonances high, Spring Return and Mix up, every modulation moving, a retrigger every quarter second), each
 // also as hot-<model>-<mono|chord>-feedback (both resonances and Spring Return at their tops: the filters sustain
 // themselves and the loop runs away), -analog (Filter Style on Analog) and -hotdrive (Hot, Filter Drive and Reso Comp at
-// their tops; 0.4.8); hot-sequence (the hot Organ patch played by the sequencer on the song's clock in
+// their tops; 0.4.8) and, after any of them, -drag (Character dragged up and down, a value every 16 ms: a finger on the
+// SP-16 page's XY field; 0.4.13); hot-sequence (the hot Organ patch played by the sequencer on the song's clock in
 // 32nd notes, every step Both); typical (an Organ line at Init's settings); stopped (nothing sounding, the transport
 // stopped).
 #include "../src/echelon.cpp"
@@ -84,6 +85,12 @@ std::vector<Ev> patch (const std::string& mode, double seconds, double rate, boo
             const uint32_t key = (uint32_t) (base + keys[k % 8] + 12);
             e.push_back ({ f, 1, key, 0.7 });
             e.push_back ({ f + (uint64_t) (rate / 8), 2, key, 0.0 });
+        }
+        if (mode.find ("-drag") != std::string::npos)
+        {
+            for (uint64_t f = (uint64_t) (rate / 10), k = 0; f < frames; f += (uint64_t) (rate * 0.016), ++k)
+                e.push_back ({ f, 0, character, (double) (k % 60 < 30 ? k % 60 : 60 - k % 60) / 30.0 });
+            std::stable_sort (e.begin(), e.end(), [] (const Ev& a, const Ev& b) { return a.frame < b.frame; });
         }
     }
     else if (mode == "typical")

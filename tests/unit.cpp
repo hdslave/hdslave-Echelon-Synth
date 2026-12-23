@@ -1819,6 +1819,269 @@ void testFolderKernels()
     check (worstStop < -90.0, "the half-band filter holds 28-47.5 kHz down, every 500 Hz (worst %.1f dB, at %.0f Hz)", worstStop, worstStopHz);
 }
 
+// Character's knob glides (0.4.13): the same wherever the blocks fall, at once where nothing is heard to step (a load, a
+// reset, from rest), and the short delay ramps from sample to sample only while the knob moves it.
+void testCharacterGlide()
+{
+    testName = "character glide";
+    // A drag through Character, events off the control ticks, played in one block size: bit for bit as in single frames.
+    auto drag = [] (int model, uint32_t block) {
+        Run r;
+        r.engine.set (ParamId::model, (float) model);
+        r.engine.set (ParamId::envMode, 1.0f);
+        r.engine.settle();
+        r.engine.noteOn (55, 0.9f);
+        uint32_t at = 0;
+        for (int i = 0; i < 40; ++i)
+        {
+            const uint32_t next = 4001 + (uint32_t) i * 397;
+            while (at < next)
+            {
+                const uint32_t n = std::min (block, next - at);
+                r.play (n), at += n;
+            }
+            r.engine.set (ParamId::character, 0.5f + 0.45f * (float) ((i % 9) - 4) / 4.0f);
+        }
+        while (at < 48000)
+        {
+            const uint32_t n = std::min (block, 48000 - at);
+            r.play (n), at += n;
+        }
+        return std::make_pair (r.left, r.right);
+    };
+    for (int model : { 0, 3, 4, 5, 6, 7 })
+    {
+        const auto whole = drag (model, 1);
+        for (uint32_t block : { 16u, 37u, 441u, 4096u })
+            check (drag (model, block) == whole, "%s: a drag in blocks of %u plays as in single frames", modelChoices[model], block);
+    }
+    for (int model : { 6, 7 }) // Grain and Noise: the models with the short delay
+    {
+        Run r;
+        r.engine.set (ParamId::model, (float) model);
+        r.engine.set (ParamId::envMode, 1.0f);
+        r.engine.set (ParamId::springMix, 0.0f);
+        r.engine.set (ParamId::character, 0.2f);
+        r.engine.settle();
+        check (r.engine.characterKnobNow() == 0.2f && ! r.engine.controlsGliding(), "%s: a load takes the knob at once", modelChoices[model]);
+        r.engine.noteOn (55, 0.9f);
+        r.play (9600);
+        check (! r.engine.shortDelayRamping(), "%s: at rest the short delay does not ramp", modelChoices[model]);
+        r.engine.set (ParamId::character, 0.8f);
+        r.play (64);
+        check (r.engine.characterKnobNow() > 0.2f && r.engine.characterKnobNow() < 0.8f && r.engine.controlsGliding() && r.engine.shortDelayRamping(),
+               "%s: heard, it glides and the short delay ramps (%g)", modelChoices[model], (double) r.engine.characterKnobNow());
+        r.play (9600);
+        check (r.engine.characterKnobNow() == 0.8f, "%s: it arrives within 200 ms (%g)", modelChoices[model], (double) r.engine.characterKnobNow());
+        r.play (24000);
+        check (! r.engine.shortDelayRamping() && ! r.engine.controlsGliding(), "%s: and the short delay stops ramping", modelChoices[model]);
+        // A load in the middle of a drag.
+        r.engine.set (ParamId::character, 0.1f);
+        r.play (64);
+        r.engine.set (ParamId::character, 0.6f);
+        r.engine.recalled();
+        r.engine.settle();
+        check (r.engine.characterKnobNow() == 0.6f && ! r.engine.shortDelayRamping(), "%s: a load mid-drag is in place at once", modelChoices[model]);
+        // From rest: sent with a note after silence, it is in place for the note.
+        r.engine.choke (-1);
+        r.play (48000 * 6);
+        check (r.engine.resting(), "%s: rests", modelChoices[model]);
+        r.engine.set (ParamId::character, 0.3f);
+        r.engine.noteOn (55, 0.9f);
+        r.play (16);
+        check (r.engine.characterKnobNow() == 0.3f && ! r.engine.shortDelayRamping(), "%s: from silence it is there with the note (%g)",
+               modelChoices[model], (double) r.engine.characterKnobNow());
+        // The LFO on Character moves the short delay a step a tick, as it did: with the knob still, no ramp.
+        r.engine.set (ParamId::lfoToCharacter, 0.5f);
+        r.engine.set (ParamId::lfoRate, 0.7f);
+        r.play (9600);
+        check (! r.engine.shortDelayRamping(), "%s: an LFO alone does not ramp it", modelChoices[model]);
+        r.engine.set (ParamId::character, 0.35f);
+        r.play (9600);
+        const bool during = r.engine.shortDelayRamping();
+        r.play (28800);
+        check (during && ! r.engine.shortDelayRamping(), "%s: nor longer than half a second after the knob", modelChoices[model]);
+    }
+    {
+        // Grain, Character from 0.3 to 0.9 in one move: no sample jumps where the short delay moves. The largest step
+        // between neighbouring samples stays that of the same sound with the knob still.
+        auto step = [] (bool moves) {
+            Run r;
+            r.engine.set (ParamId::model, 6.0f);
+            r.engine.set (ParamId::envMode, 1.0f);
+            r.engine.set (ParamId::springMix, 0.0f);
+            r.engine.set (ParamId::character, moves ? 0.3f : 0.9f);
+            r.engine.settle();
+            r.engine.noteOn (36, 0.9f);
+            r.play (24000);
+            r.engine.set (ParamId::character, 0.9f);
+            r.play (24000);
+            float most = 0.0f;
+            for (size_t i = 24001; i < r.left.size(); ++i)
+                most = std::max (most, std::fabs (r.left[i] - r.left[i - 1]));
+            return most;
+        };
+        const float still = step (false), moved = step (true);
+        check (moved < 1.5f * still, "Grain: a Character move makes no jump (largest step %.5f, %.5f with the knob still)", (double) moved, (double) still);
+    }
+}
+
+// The host's track transpose (0.4.13, sp16plugins SPEC 4.10): added to what starts from then on, never to what sounds.
+void testTranspose()
+{
+    testName = "transpose";
+    auto held = [] (int transpose, int key) {
+        Run r;
+        r.engine.setTranspose (transpose);
+        holdNote (r, 0, 0.0f, key);
+        return crossingHz (r.left, 48000, 96000, 48000.0);
+    };
+    check (std::fabs (cents (held (12, 60), 523.251)) < 2.0, "Mono: C4 an octave up (%.2f Hz)", held (12, 60));
+    check (std::fabs (cents (held (-12, 60), 130.813)) < 2.0, "Mono: C4 an octave down (%.2f Hz)", held (-12, 60));
+    {
+        // The sequence's own steps, and the auditions (the same keys pick the same steps).
+        for (int by : { 12, -5 })
+        {
+            Song s;
+            s.e().set (ParamId::envMode, 2.0f);
+            s.sequence (true);
+            s.e().setTranspose (by);
+            s.play (3000);
+            check (s.e().dronePitch() == 60.0f + (float) by, "the sequence's step 1, %d up (%.1f)", by, (double) s.e().dronePitch());
+            s.play (6000);
+            check (s.e().dronePitch() == 62.0f + (float) by && s.e().currentStep() == 1, "its step 2, %d up (%.1f)", by, (double) s.e().dronePitch());
+            s.e().setTranspose (0);
+            check (s.e().dronePitch() == 62.0f + (float) by, "a change leaves the step that sounds");
+            s.play (6000);
+            check (s.e().dronePitch() == 64.0f, "and the next takes it (%.1f)", (double) s.e().dronePitch());
+        }
+        auto pad = [] (int transpose, int key) {
+            Run r;
+            r.engine.set (ParamId::playMode, 2.0f);
+            r.engine.setTranspose (transpose);
+            holdNote (r, 0, 0.0f, key);
+            return crossingHz (r.left, 48000, 96000, 48000.0);
+        };
+        check (std::fabs (cents (pad (3, 38), 391.995)) < 2.0, "pad 3 plays step 3, 3 up: G4 (%.2f Hz)", pad (3, 38));
+        Run panel;
+        panel.engine.set (ParamId::playMode, 2.0f);
+        panel.engine.set (ParamId::envMode, 2.0f);
+        panel.engine.setTranspose (7);
+        panel.engine.noteOn (36, 0.9f);
+        check (panel.engine.dronePitch() == 67.0f, "an auditioned step latches the Drone 7 up (%.1f)", (double) panel.engine.dronePitch());
+    }
+    {
+        // Mono's held notes: back to one still held at the pitch it started with, whatever the transpose is now.
+        Run r;
+        r.engine.set (ParamId::envMode, 1.0f);
+        r.engine.set (ParamId::springMix, 0.0f);
+        r.engine.set (ParamId::spread, 0.0f);
+        r.engine.set (ParamId::character, 0.0f);
+        r.engine.setTranspose (2);
+        r.engine.noteOn (60, 0.9f);
+        r.play (4800);
+        r.engine.setTranspose (-3);
+        r.engine.noteOn (67, 0.9f);
+        r.play (4800);
+        r.engine.noteOff (67);
+        r.play (96000);
+        const double hz = crossingHz (r.left, 57600, 105600, 48000.0);
+        check (std::fabs (cents (hz, 293.665)) < 2.0, "back to the held C4 as it started, D4 (%.2f Hz)", hz);
+        r.engine.noteOff (60);
+        r.play (96000);
+        check (r.engine.voiceEnded(), "its own off, by the key that was sent, ends it");
+    }
+    {
+        // Chord: the same key under another transpose is another pitch in the same slot; offs name the keys as they came.
+        Run r;
+        r.engine.set (ParamId::playMode, 1.0f);
+        r.engine.setTranspose (5);
+        r.engine.noteOn (60, 0.9f);
+        r.engine.noteOn (64, 0.9f);
+        r.play (4800);
+        r.engine.setTranspose (0);
+        r.engine.noteOn (60, 0.9f);
+        r.play (4800);
+        check (r.engine.slotsSounding() == 2, "a key struck again is still one slot (%d)", r.engine.slotsSounding());
+        r.engine.noteOff (60), r.engine.noteOff (64);
+        r.play (48000 * 3);
+        check (r.engine.slotsSounding() == 0, "both let go by the keys that were sent");
+    }
+    {
+        // A latched key keeps the transpose it was latched with, and goes on following its Step Pitch.
+        auto latched = [] (int before, int after, float pitch) {
+            Run r;
+            r.engine.set (ParamId::springMix, 0.0f);
+            r.engine.setTranspose (before);
+            r.engine.keyPress (0);
+            r.play (4800);
+            r.engine.setTranspose (after);
+            r.engine.set (ParamId::stepPitch (0), pitch);
+            r.play (96000);
+            return crossingHz (r.left, 48000, 96000, 48000.0);
+        };
+        check (std::fabs (cents (latched (7, 0, 0.0f), 391.995)) < 2.0, "a latched C4, 7 up, stays there (%.2f Hz)", latched (7, 0, 0.0f));
+        check (std::fabs (cents (latched (7, 0, 2.0f), 440.0)) < 2.0, "and follows its Step Pitch from there (%.2f Hz)", latched (7, 0, 2.0f));
+    }
+    {
+        // The page's Drone latch takes the last key as it was played, and the transpose as it is now.
+        Run r;
+        r.engine.setTranspose (4);
+        r.engine.noteOn (62, 0.9f);
+        r.engine.noteOff (62);
+        r.play (4800);
+        r.engine.set (ParamId::envMode, 2.0f);
+        r.engine.droneLatch();
+        check (r.engine.droneLatched() && r.engine.dronePitch() == 66.0f, "a latch of the last key, 4 up (%.1f)", (double) r.engine.dronePitch());
+        r.engine.droneRelease();
+        r.play (4800);
+        r.engine.setTranspose (0);
+        r.engine.droneLatch();
+        check (r.engine.dronePitch() == 62.0f, "and again with none (%.1f)", (double) r.engine.dronePitch());
+    }
+    {
+        // The ends of the keys: held within 0 to 127, and values past them mean the ends.
+        Run r;
+        r.engine.set (ParamId::envMode, 2.0f);
+        r.engine.setTranspose (127);
+        r.engine.noteOn (100, 0.9f);
+        check (r.engine.dronePitch() == 127.0f, "no higher than 127 (%.1f)", (double) r.engine.dronePitch());
+        r.engine.setTranspose (-2000000000);
+        check (r.engine.transposeNow() == -127, "a value past the keys is their whole range");
+        r.engine.noteOn (100, 0.9f);
+        check (r.engine.dronePitch() == 0.0f, "no lower than 0 (%.1f)", (double) r.engine.dronePitch());
+    }
+}
+
+// A host's steps-only mute stops and starts the transport while the song goes on (sp16plugins SPEC 5): started again in
+// the middle of the pattern, the sequence takes its place from the song's, as if it had played all along.
+void testResume()
+{
+    testName = "resume";
+    for (int direction = 0; direction < 4; ++direction)
+        for (int length : { 8, 7, 5 })
+        {
+            auto run = [&] (bool muted) {
+                Song s;
+                s.e().set (ParamId::direction, (float) direction);
+                s.e().set (ParamId::length, (float) length);
+                s.e().set (ParamId::chance, 0.8f);
+                s.sequence (false);
+                s.place = [muted] (int64_t f) { return Song::Place { ! muted || f < 31000 || f >= 80000, (double) f / 24000.0 }; };
+                s.play (48000 * 5);
+                return s.clocks;
+            };
+            const auto through = run (false), resumed = run (true);
+            // What the mute left out is gone; from its end on, clock for clock what plays without it.
+            const auto from = std::find_if (through.begin(), through.end(), [] (const Song::Clock& c) { return c.frame >= 80000; });
+            const auto back = std::find_if (resumed.begin(), resumed.end(), [] (const Song::Clock& c) { return c.frame >= 80000; });
+            const bool quiet = back != resumed.begin() && std::prev (back)->frame < 31000 + 128;
+            check (quiet && from != through.end() && std::vector<Song::Clock> (from, through.end()) == std::vector<Song::Clock> (back, resumed.end()),
+                   "%s, Length %d: after a mute the steps are where the song is (step %d, %d without it)", directionChoices[direction], length,
+                   back != resumed.end() ? back->step + 1 : 0, from != through.end() ? from->step + 1 : 0);
+        }
+}
+
 int main (int argc, char**)
 {
     testDrone();
@@ -1847,6 +2110,9 @@ int main (int argc, char**)
     testNoiseTable();
     testSwitchReview();
     testFolderKernels();
+    testCharacterGlide();
+    testTranspose();
+    testResume();
     if (argc > 1)
         reportLevels();
     std::printf ("unit: %d checks, %d failed\n", checks, failures);

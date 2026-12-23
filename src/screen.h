@@ -29,6 +29,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <initializer_list>
 
 namespace echelon
 {
@@ -73,6 +74,7 @@ constexpr Ink volt = 0xffd6ff1f, voltDeep = 0xff3c4708, uv = 0xff9e7bff, uvDeep 
 constexpr Ink titanium = 0xff23252f, titaniumUp = 0xff353846, text = 0xff050508;
 }
 
+#ifndef ECHELON_SP16 // the MPC page's own: not in the SP-16 build, whose page (screen_sp16.h) draws with Kit alone
 enum Page : int { play, steps, keys, voice, mix, filter, env, mod, spring, seq, pageCount };
 inline const char* const pageNames[pageCount] = { "PLAY", "STEPS", "KEYS", "VOICE", "MIX", "FILTER", "ENV", "MOD", "SPRING", "SEQ" };
 
@@ -93,6 +95,7 @@ template <size_t N> constexpr List of (const uint32_t (&r)[N]) { return { r, (in
 inline constexpr List lists[pageCount] = { {}, {}, {}, of (voiceRows), of (mixRows), of (filterRows), of (envRows), of (modRows),
                                            of (springRows), of (seqRows) };
 } // namespace sections
+#endif
 
 // Short names for the K1-K3 dock (9 characters at most).
 inline const char* shortName (uint32_t id)
@@ -168,17 +171,26 @@ protected:
     static constexpr int logoW = 104, logoH = 17;
     uint8_t logoMask[logoH][logoW] {};
 
-    // Reads the parameters into `sampled`; true when any moved since the last time.
+    // Reads the parameters into `sampled`; true when any moved since the last time (which ones: `movedRow`).
+    bool movedRow[paramCount] {};
     bool sample()
     {
         bool moved = false;
         for (unsigned i = 0; i < paramCount; ++i)
         {
             const float v = values[i].load (std::memory_order_relaxed);
-            moved |= v != sampled[i];
+            movedRow[i] = v != sampled[i];
+            moved |= movedRow[i];
             sampled[i] = v;
         }
         return moved;
+    }
+    bool movedAny (std::initializer_list<uint32_t> ids) const
+    {
+        for (uint32_t id : ids)
+            if (movedRow[paramIndex (id)])
+                return true;
+        return false;
     }
     // What a scope shows of the audio side: whether the voice sounds, the page animates, the sequence plays and where.
     struct Live
@@ -607,6 +619,7 @@ protected:
     }
 };
 
+#ifndef ECHELON_SP16
 class Screen final : Kit
 {
     using Host = hdui::Host;
@@ -1571,4 +1584,5 @@ private:
         }
     }
 };
+#endif
 } // namespace echelon

@@ -39,14 +39,18 @@ public:
                     dest[y * stride + x] = ink::voidDeep;
     }
     // One region at (x, y), w x h: drawn by `draw` in local coordinates (it clips to the region), then what changed
-    // copied. True if any pixel changed.
+    // copied. It starts plain, or on `ground`, a colour for each of its rows. True if any pixel changed.
     template<typename Draw>
-    bool region (int x, int y, int w, int h, Draw draw)
+    bool region (int x, int y, int w, int h, Draw draw, const hdui::Ink* ground = nullptr)
     {
         if (w * h > capacity || x < 0 || y < 0 || x + w > width || y + h > height)
             return false;
         hdui::Raster r { scratch, w, h };
-        std::fill_n (scratch, w * h, ink::voidDeep);
+        if (ground == nullptr)
+            std::fill_n (scratch, w * h, ink::voidDeep);
+        else
+            for (int j = 0; j < h; ++j)
+                std::fill_n (scratch + j * w, w, ground[j]);
         draw (r);
         int left0 = w, right0 = 0, top0 = h, bottom0 = 0;
         for (int j = 0; j < h; ++j)
@@ -163,6 +167,12 @@ public:
     {
         for (int i = 0; i < ringPoints; ++i)
             ringCos[i] = art::sinTurns ((float) i / ringPoints + 0.25f), ringSin[i] = art::sinTurns ((float) i / ringPoints);
+        for (int y = 0; y < taskH; ++y)
+        {
+            const int d = std::abs (2 * y - taskH) * 255 / taskH; // 0 in the middle, 255 at the edges
+            const uint32_t r = 4 + (16 - 4) * (255 - d) / 255, g = 4 + (13 - 4) * (255 - d) / 255, b = 7 + (27 - 7) * (255 - d) / 255;
+            vignette[y] = 0xff000000u | r << 16 | g << 8 | b;
+        }
     }
 
     // --- Main thread: what the glue calls ---------------------------------------------------------------------------
@@ -190,6 +200,14 @@ public:
     int editStep() const { return picked; }
     int tunedKey() const { return plate; }
     int currentBank() const { return bank; }
+    // A tab or a bank was tapped, the one in view included: the glue shows the host its encoders' page again, because
+    // the host's may have moved since. Reads once.
+    bool takePageAsked()
+    {
+        const bool was = pageAsked;
+        pageAsked = false;
+        return was;
+    }
 
     uint32_t pageId() const
     {
@@ -236,8 +254,9 @@ public:
         return true;
     }
 
-    // Touch, in canvas pixels. A tap acts when it lets go on what it went down on; a drag in the XY field stays there
-    // until it lets go, wherever it goes.
+    // Touch, in canvas pixels. A tap acts on what it went down on when it lets go there or within tapSlop of where it
+    // went down (a finger's place drifts during a tap), never on a neighbour; a drag in the XY field stays there until
+    // it lets go, wherever it goes.
     bool touch (int phase, int x, int y, hdui::Edits& out)
     {
         touched = true;
@@ -251,7 +270,7 @@ public:
                 dragTo (x, y, out);
                 return true;
             }
-            target = hit;
+            target = hit, downX = x, downY = y;
             return hit != none;
         }
         if (phase == SIXTEEN_TOUCH_MOVE)
@@ -275,7 +294,8 @@ public:
         target = none;
         if (was == none)
             return false;
-        if (hitTest (x, y) == was)
+        const bool near = std::abs (x - downX) <= tapSlop && std::abs (y - downY) <= tapSlop;
+        if ((near || hitTest (x, y) == was) && (was != releaseTarget || shown.drone)) // (a Drone may let go meanwhile)
             act (was, out);
         return true;
     }
@@ -341,6 +361,9 @@ private:
     static constexpr int columnPitch = 96, columnX = 8, columnW = 92, halfW = 390;
     static constexpr int fieldX = 256, fieldW = 524, fieldLeft = 52, fieldRight = 500, fieldTop = 16, fieldBottom = 145;
     static constexpr int ringPoints = 32;
+    static constexpr int tapSlop = 25; // how far a tap may drift, either way
+    // The two values an XY drag shows: a dark plate in the field's top corner, the one away from the finger.
+    static constexpr int valuesY = fieldTop + 2, valuesW = 212, valuesH = 48;
     // Touch targets.
     enum : int
     {
@@ -363,7 +386,9 @@ private:
     std::unique_ptr<Canvas16> canvas;
     StepClipboard clipboard;
     int tab = perform, module = 0, picked = 0, plate = 0, bank = 0, target = none;
+    int downX = 0, downY = 0; // where the tap went down
     bool dragging = false, painted = false, touched = true, anim = false;
+    bool pageAsked = false, valuesRight = false;
     uint32_t clipVersion = 0;
     uint64_t busyMs = 0, animMs = 0, lastNow = 0, surgeAt = 0, pingAt = 0;
     bool surging = false, pinging = false, pingDue = false;
@@ -378,10 +403,11 @@ private:
     struct Last
     {
         int tab = -1, module = -1, picked = -1, plate = -1, bank = -1, target = -1, glint = -1;
-        bool dragging = false, animating = false;
+        bool dragging = false, valuesRight = false, animating = false;
         uint32_t frame = 0, clip = 0;
     } last;
     float ringCos[ringPoints] {}, ringSin[ringPoints] {};
+    Ink vignette[taskH] {}; // the chamber behind the strands, stored: each of its rows is one colour
 
     // --- What the page does ---------------------------------------------------------------------------------------------
     // The encoders' page `index`: its eight ids (noParam where empty) and its name.
@@ -471,7 +497,7 @@ private:
     {
         using namespace ParamId;
         if (what >= tabTarget && what < tabTarget + tabCount)
-            tab = what - tabTarget;
+            tab = what - tabTarget, pageAsked = true;
         else if (what == pingTarget)
             out.press (pressBase + Press::ping), pingDue = true; // its pulse starts at the next frame
         else if (what == previewTarget)
@@ -526,7 +552,7 @@ private:
             out.press (pressBase + Press::plate + (uint32_t) plate);
         }
         else if (what >= bankTarget && what < bankTarget + banks::count)
-            bank = what - bankTarget;
+            bank = what - bankTarget, pageAsked = true;
     }
 
     // The audition: the drone latches with Env Mode on Drone; in Sequence the picked step; otherwise C4.
@@ -544,9 +570,11 @@ private:
     }
 
     // The XY field: Spread across, Character up.
-    void dragTo (int x, int y, hdui::Edits& out) const
+    void dragTo (int x, int y, hdui::Edits& out)
     {
         const float fx = ((float) x - (float) (fieldX + fieldLeft)) / (float) (fieldRight - fieldLeft);
+        if (fx < 0.47f || fx > 0.53f) // its values stand on the other side (between the two they stay where they are)
+            valuesRight = fx < 0.5f;
         const float fy = ((float) (taskY + fieldBottom) - (float) y) / (float) (fieldBottom - fieldTop);
         for (const auto& [id, f] : { std::pair<uint32_t, float> { dragX, fx }, { dragY, fy } })
         {
@@ -560,6 +588,7 @@ private:
     {
         const uint64_t now = nowMs;
         const bool parameters = sample();
+        using namespace ParamId;
         const int stepNow = std::clamp (state.step.load (std::memory_order_relaxed), 0, 7);
         const uint32_t trig = state.triggers.load (std::memory_order_acquire), plates = state.plates.load (std::memory_order_relaxed);
         const uint32_t slots = state.slots.load (std::memory_order_relaxed);
@@ -584,10 +613,17 @@ private:
             surgeAt = now, surging = true;
         // What the bodies show of the audio side; the meter and the tempo are the status row's alone (a Drone's level
         // hovering at a meter step repaints that row, not the XY field).
-        const bool audio = stepNow != shown.step || plates != shown.plates || slots != shown.slots || clock != shown.clock
-                           || drone != shown.drone || sounding != shown.sounding || sequencing != shown.sequencing
-                           || playing != shown.playing;
-        const bool statusMoved = meterNow != shown.meter || bpmNow != shown.bpm;
+        const bool clockMoved = clock != shown.clock, droneMoved = drone != shown.drone;
+        const bool heard = stepNow != shown.step || slots != shown.slots || sounding != shown.sounding || sequencing != shown.sequencing;
+        const bool audio = heard || clockMoved || droneMoved || plates != shown.plates || playing != shown.playing;
+        // PERFORM and the two rows are drawn again only for a value they show, not for each one that moves (0.4.13: an
+        // XY drag moves Spread and Character, and only the field shows them).
+        const bool tagsMoved = clockMoved || droneMoved || movedAny ({ ParamId::playMode, seqSync });
+        const bool modulesMoved = droneMoved || movedAny ({ ParamId::model, ParamId::playMode, envMode });
+        const bool fieldMoved = heard || movedAny ({ spread, character, f1Cutoff, ParamId::model, ParamId::playMode, length, stepGate (0),
+                                                     stepGate (1), stepGate (2), stepGate (3), stepGate (4), stepGate (5), stepGate (6), stepGate (7) });
+        const bool statusMoved = heard || clockMoved || droneMoved || meterNow != shown.meter || bpmNow != shown.bpm
+                                 || movedAny ({ ParamId::model, ParamId::playMode, length });
         const bool modulated = anim && (characterNow != shown.character || f1Now != shown.f1);
         const bool lfoMoved = anim && lfoNow != shown.lfo;
         shown.step = stepNow, shown.plates = plates, shown.slots = slots, shown.clock = clock, shown.drone = drone;
@@ -596,7 +632,7 @@ private:
         if (clipboard.canUndo()) // another value on the step pasted to ends its Undo
         {
             const int s = clipboard.undoTarget();
-            for (uint32_t id : { ParamId::stepPitch (s), ParamId::stepGate (s), ParamId::stepVelocity (s) })
+            for (uint32_t id : { stepPitch (s), stepGate (s), stepVelocity (s) })
                 clipboard.edited (id, val (id));
         }
         float surge = -1.0f, ping = -1.0f;
@@ -614,7 +650,8 @@ private:
         const int glint = anim ? glintPose (animMs) : 0;
         const bool rested = anim != last.animating;
         const bool selection = whole || rested || tab != last.tab || module != last.module || picked != last.picked || plate != last.plate
-                               || bank != last.bank || target != last.target || dragging != last.dragging || clipVersion != last.clip;
+                               || bank != last.bank || target != last.target || clipVersion != last.clip;
+        const bool dragMoved = dragging != last.dragging || (dragging && valuesRight != last.valuesRight);
         const bool moving = anim && (frameNo != last.frame || surge >= 0.0f || ping >= 0.0f);
         const bool any = selection || parameters || audio;
 
@@ -624,15 +661,15 @@ private:
             c.region (0, 0, tabX, railH, [&] (Raster& r) { logo16 (r, glint); });
         if (selection)
             c.region (tabX, 0, tagX - tabX, railH, [&] (Raster& r) { tabs (r); });
-        if (any)
+        if (selection || tagsMoved)
             c.region (tagX, 0, Canvas16::width - tagX, railH, [&] (Raster& r) { tags (r); });
         switch (tab)
         {
             case perform:
-                if (any)
+                if (selection || modulesMoved)
                     c.region (0, taskY, fieldX, taskH, [&] (Raster& r) { modules (r); });
-                if (any || modulated || moving)
-                    c.region (fieldX, taskY, fieldW, taskH, [&] (Raster& r) { xyField (r, frameNo, surge, ping); });
+                if (selection || fieldMoved || dragMoved || modulated || moving)
+                    c.region (fieldX, taskY, fieldW, taskH, [&] (Raster& r) { xyField (r, frameNo, surge, ping); }, vignette);
                 break;
             case stepsTab:
                 if (any)
@@ -659,10 +696,10 @@ private:
                     c.region (540, taskY, 240, taskH, [&] (Raster& r) { bankScope (r); });
                 break;
         }
-        if (any || statusMoved)
+        if (selection || statusMoved)
             c.region (0, contextY, Canvas16::width, contextH, [&] (Raster& r) { statusRow (r); });
         last.tab = tab, last.module = module, last.picked = picked, last.plate = plate, last.bank = bank, last.target = target;
-        last.glint = glint, last.dragging = dragging, last.animating = anim, last.frame = frameNo, last.clip = clipVersion;
+        last.glint = glint, last.dragging = dragging, last.valuesRight = valuesRight, last.animating = anim, last.frame = frameNo, last.clip = clipVersion;
     }
 
     // Departure Mono at twice its size.
@@ -783,13 +820,7 @@ private:
 
     void xyField (const Raster& r, uint32_t frameNo, float surge, float ping) const
     {
-        using namespace ink;
-        for (int y = 0; y < r.h; ++y) // the chamber's vignette
-        {
-            const int d = std::abs (2 * y - r.h) * 255 / r.h;
-            const uint32_t cr = 4 + (16 - 4) * (255 - d) / 255, cg = 4 + (13 - 4) * (255 - d) / 255, cb = 7 + (27 - 7) * (255 - d) / 255;
-            r.box (0, y, r.w, 1, 0xff000000u | cr << 16 | cg << 8 | cb);
-        }
+        using namespace ink; // (over the chamber's vignette, the region's ground)
         constexpr int left = fieldLeft, right = fieldRight, top = fieldTop, bottom = fieldBottom;
         const float span = (float) (right - left);
         // F1 across the top: the stored cutoff (Ultraviolet) and, while it moves, where it is now.
@@ -879,6 +910,26 @@ private:
         }
         registration (r, 8, r.h - 8, hair);
         registration (r, r.w - 9, r.h - 8, hair);
+        if (dragging)
+            dragValues (r);
+    }
+    // While a finger drags in the field: Spread and Character as they read, large enough to see past it. In Chord mode
+    // Spread is only stored (the slots play their keys), so its value is dim there.
+    void dragValues (const Raster& r) const
+    {
+        using namespace ink;
+        const int x0 = valuesRight ? fieldRight - valuesW : fieldLeft;
+        chamfered (r, x0, valuesY, valuesW, valuesH, 10, voidDeep, hair);
+        for (int k = 0; k < 2; ++k)
+        {
+            const uint32_t id = k == 0 ? dragX : dragY;
+            const int x = x0 + 10 + k * 122;
+            char s[32];
+            upper (label (id), s, sizeof (s));
+            r.text (x, valuesY + 4, s, muted);
+            format (id, s, sizeof (s));
+            textBig (r, x, valuesY + 19, s, k == 0 && playMode() == (int) PlayMode::chord ? muted : white);
+        }
     }
 
     // --- STEPS ---------------------------------------------------------------------------------------------------------

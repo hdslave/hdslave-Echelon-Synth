@@ -4,6 +4,11 @@
 
 **Current release 0.4.10**. Wire Strike adds a sustained metallic FM hit.
 
+**Development 0.4.13** glides Character, so dragging the SP-16's XY field no longer crackles in Grain and Noise or
+steps the other models; shows Spread and Character while you drag; keeps a tap on the control your finger went down
+on when it drifts; and follows the SP-16 track's transpose in Sequence, where a key picks a step. Presets and saved
+projects sound as before. [SP-16 guide](docs/control-guides/sp16/README.md).
+
 **Development 0.4.12** (not yet run on the MPC) fixes the filters running away to silence with Filter Drive and a
 Resonance both near 100 %, brings the Mono stack back to its full level at Spread 0 after a chord, a moved Spread or
 another preset (it stayed 5 to 13 dB quieter until the project was opened again; the full level comes back at the first
@@ -184,7 +189,15 @@ the steps' 48–71):
   sequence plays on with the song; the host's Stop or the page's Stop ends it. Reset makes the next step step 1.
 - **Audition**: in Sequence a MIDI note plays a step as the MPC lays its pads out: 16 keys a bank from note 36, pads
   1–8 and 9–16 both steps 1–8, each bank an octave (banks −2 to +3). It plays the step's Pitch, Gate Type and
-  Velocity (times the note's), a Rest as a Voice, and leaves the playhead and the pattern as they are.
+  Velocity (times the note's), a Rest as a Voice, and leaves the playhead and the pattern as they are. The SP-16
+  guide has [the keys in a table](docs/control-guides/sp16/README.md#what-the-notes-play).
+- **The host's transpose** (0.4.13, `org.sixteen.transpose/1`, the SP-16's hosts): a host that knows it leaves the
+  track's transpose out of the keys it sends, and tells Echelon the semitones instead. They are added to every note,
+  chord, latched key and step that starts from then on: the same key still picks the same step, and the sequence moves
+  with the track. In Mono and Chord a key sounds as the transposed key would. What sounds keeps its pitch, a held Mono
+  note come back to included; a latched key plate keeps the transpose it was latched with and goes on following its
+  Step Pitch. Pitches are held within the keys' 0 to 127. It is no parameter: never saved, 0 until a host sets it, and
+  at 0 every sound is as before to the bit.
 - **Drone and the sequencer** (L3): in Env Mode Drone the first voiced step latches the drone; each step after it
   retunes the latch and restarts the envelope (moving F1, Character and Spread), while the level holds. Seq Run off
   keeps the latch.
@@ -263,22 +276,27 @@ Reso Comp follow Key Track.
 A rail of four tabs (PERFORM, STEPS, KEYS, SOUND) with **PING**, **PREVIEW** (STOP while it plays; dim where no
 preview can play: outside Sequence, on its own clock, or while the song runs it) and, while a Drone is held,
 **REL DRONE**; the tab's task area; a status row (the page, the step in edit and
-SHIFT's two encoders, the clock and tempo, the slots sounding, the output, the Drone). A tap acts when the finger lets
-go on what it went down on.
+SHIFT's two encoders, the clock and tempo, the slots sounding, the output, the Drone). A tap acts on what the finger
+went down on when it lets go there, or (0.4.13) within 25 pixels of where it went down: a finger's place drifts during
+a tap, and near an edge the tap was lost. The control beside it never acts; sliding further away cancels.
 
 | Tab | Touch | SELECT turn / push | E1–E6 (SHIFT + E1, E2) |
 |---|---|---|---|
-| PERFORM | four modules: MODEL, PLAY MODE, ENV (a tap takes the next choice and auditions it), AUDITION; the XY field: Spread across, Character up, held to the field while the finger drags | the module / its action | Spread, Character, F1 Cutoff, F2 Cutoff, Spring Return, Perc Level (F1 Resonance, Spring Mix) |
+| PERFORM | four modules: MODEL, PLAY MODE, ENV (a tap takes the next choice and auditions it), AUDITION; the XY field: Spread across, Character up, held to the field while the finger drags, with both values in the corner away from it (0.4.13) | the module / its action | Spread, Character, F1 Cutoff, F2 Cutoff, Spring Return, Perc Level (F1 Resonance, Spring Mix) |
 | STEPS | a step's column picks it; COPY, PASTE, UNDO | the step / auditions it | the step's Pitch, Gate, Velocity, Seq Rate, Swing, Chance (Length, Direction) |
 | KEYS | a plate latches or lets go; CLEAR | the plate / latches it | the plate's pitch, Attack, Decay/Release, F1 Cutoff, F2 Cutoff, Spring Mix (Spread, Character) |
 | SOUND | nine banks: VOICE, MIX / PERC, FILTERS, ENVELOPE, LFO, SPRING, CLOCK, MOD / PATTERN and (0.4.8) FILTER STYLE (Filter Style, Filter Drive, Reso Comp, Mixer Drive, both Resonances); each with its scope | the bank / auditions | the bank's six |
 
 The encoders' pages are CLAP remote controls: twelve of them (PERFORM, the step in edit, the key plate in tune, the
-nine banks). The page shows the host the one for its tab (`suggest_page`) and tells it when the step or plate they
+nine banks). The page shows the host the one for its tab (`suggest_page`: when it opens, when the tab or bank moves and,
+from 0.4.13, at every tap on a tab or bank, the one in view included) and tells it when the step or plate they
 follow changes (`changed`). They are offered only to a host of `org.sixteen.screen-host/2`, so the MPC's Edit list
 keeps the parameter modules. Every value the page sets goes to the host inside its own gesture; an XY drag holds
 Spread's and Character's gestures open from finger down to finger up, and the host's state is marked changed once
-the edit is complete. The page keeps the picture it gave the host and reports only the rectangles that changed.
+the edit is complete. The page keeps the picture it gave the host and reports only the rectangles that changed. From
+0.4.13 it also draws only the parts that show a value that moved (a drag in the XY field left the modules, the tags and
+the status row to be drawn again each frame, for the same picture), and the field's background is stored, not worked
+out a row at a time.
 
 
 From the manual ([Quadrantid Swarm User Manual v2, printed pages 3–7](https://www.rawvoltage.wien/pdf-attachments/swarm%20manual%20online%20v2.pdf#page=2)):
@@ -353,7 +371,8 @@ ceiling over the cutoff, and Reso Comp's share of the peak (half), its top (12 d
   number would have drawn it. Every later step is drawn as it would be.
 - **From rest, levels jump.** After 4,096 silent frames (the spring cleared), Osc Level, Perc Level, Spring Mix,
   Spring Return and Output take a new value at once instead of ramping, so settings sent with a note from silence
-  are in place for it. So do the glides of 0.4.2 and 0.4.3: both cutoff knobs, Mixer Drive, Tune and Spread. Those
+  are in place for it. So do the glides of 0.4.2, 0.4.3 and 0.4.13: both cutoff knobs, Mixer Drive, Tune, Spread and
+  Character. Those
   glides, a Model, Play Mode or F1 Mode change and the top fade also take effect at once whenever the voice has
   ended, while the spring's tail still rings (nothing before the spring sounds then): what the host sends with a note
   is in place for it in whatever order it comes, decided by whether the voice was silent before the events, not by
@@ -376,6 +395,10 @@ ceiling over the cutoff, and Reso Comp's share of the peak (half), its top (12 d
   its last bits differently there (the same filter, in a different order of operations). At Reso Comp 0 that code
   does not run and Digital is 0.4.7's filter to the bit. Set back to 0 while a note sounds, Reso Comp glides out and
   the plain filters take over within 0.5 s (unit test); Hot set back to Digital plays Digital's level within 0.05 dB.
+
+- **An LFO or the envelope on Character moves the Short Delay a control tick at a time** (0.4.13 changes only the
+  knob). Its time then steps every 16 frames, as it always has: ramping it too would change how saved patches with that
+  route sound.
 
 ## Levels (measured, not judged)
 
@@ -973,6 +996,11 @@ tree): only the new code's decisions differ, but two old ones, both shown to mov
 
 The MPC build goes to `Melodee/Plugins/hdslave/hdslave Echelon.clap` on the card, and the
 SP-16 build (`build/Echelon-sp16.clap`) to `Plugins/` at the root of DriftOS's stick.
+
+The SP-16 build (`make sp16`, `-DECHELON_SP16`) leaves out what only an MPC host uses: the MPC page, its host
+extensions and the pad map. `tools/package-sp16.sh <sp16plugins checkout>` makes its release ZIP,
+`build/Echelon-<version>-SP-16.zip`: the plug-in, the [SP-16 guide](docs/control-guides/sp16/README.md) and the
+licences of what is in it.
 
 Copy `assets/picker.png` beside it as `hdslave Echelon.png`: hdslaveOS 1.1 shows it in the Plug-ins picker. Other hosts
 ignore it.

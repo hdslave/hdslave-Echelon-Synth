@@ -326,6 +326,27 @@ std::vector<Case> clickCases()
           { on (0.0, 48), set (0.5, ParamId::resoComp, 1.0f) } },
         { "Reso Comp 1 to 0 at once, Res 0.8", { { ParamId::f1Cutoff, 0.5f }, { ParamId::f1Resonance, 0.8f }, { ParamId::resoComp, 1.0f } },
           { on (0.0, 48), set (0.5, ParamId::resoComp, 0.0f) } },
+        // 0.4.13: Character, the panel's up and down. In Grain and Noise it is the short delay's time and mix; elsewhere the
+        // fold, the FM or the pulse width depth, whose own highs a note at the value it reaches shows beside it.
+        { "  (Grain, Character 1 from the start: its own highs)", { { ParamId::model, 6.0f }, { ParamId::character, 1.0f } }, { on (0.0, 48) } },
+        { "Character 0 to 1 at once, Grain", { { ParamId::model, 6.0f } }, { on (0.0, 48), set (0.5, ParamId::character, 1.0f) } },
+        { "Character 1 to 0 at once, Grain", { { ParamId::model, 6.0f }, { ParamId::character, 1.0f } },
+          { on (0.0, 48), set (0.5, ParamId::character, 0.0f) } },
+        { "Character 0.3 to 0.9 at once, Grain", { { ParamId::model, 6.0f }, { ParamId::character, 0.3f } },
+          { on (0.0, 48), set (0.5, ParamId::character, 0.9f) } },
+        { "  (Grain at Character 0.9 after a rest: its onset)", { { ParamId::model, 6.0f } }, { on (0.0, 48), off (0.1, 48), set (0.5, ParamId::character, 0.9f), on (0.5, 48) } },
+        { "  (Noise, Character 1 from the start: its own highs)", { { ParamId::model, 7.0f }, { ParamId::character, 1.0f } }, { on (0.0, 48) } },
+        { "Character 0 to 1 at once, Noise", { { ParamId::model, 7.0f } }, { on (0.0, 48), set (0.5, ParamId::character, 1.0f) } },
+        { "  (Organ, Character 1 from the start: its own highs)", { { ParamId::character, 1.0f } }, { on (0.0, 48) } },
+        { "Character 0 to 1 at once, Organ", {}, { on (0.0, 48), set (0.5, ParamId::character, 1.0f) } },
+        { "Character 1 to 0 at once, Organ", { { ParamId::character, 1.0f } }, { on (0.0, 48), set (0.5, ParamId::character, 0.0f) } },
+        { "  (Organ, Character 0.3 from the start: its own highs)", { { ParamId::character, 0.3f } }, { on (0.0, 48) } },
+        { "Character 0 to 0.3 at once, Organ", {}, { on (0.0, 48), set (0.5, ParamId::character, 0.3f) } },
+        { "  (Metal, Character 1 from the start: its own highs)", { { ParamId::model, 4.0f }, { ParamId::character, 1.0f } }, { on (0.0, 48) } },
+        { "Character 0 to 1 at once, Metal", { { ParamId::model, 4.0f } }, { on (0.0, 48), set (0.5, ParamId::character, 1.0f) } },
+        { "Character 0 to 0.3 at once, Metal", { { ParamId::model, 4.0f } }, { on (0.0, 48), set (0.5, ParamId::character, 0.3f) } },
+        { "  (Chiptune, Character 1 from the start: its own highs)", { { ParamId::model, 5.0f }, { ParamId::character, 1.0f } }, { on (0.0, 48) } },
+        { "Character 0 to 1 at once, Chiptune", { { ParamId::model, 5.0f } }, { on (0.0, 48), set (0.5, ParamId::character, 1.0f) } },
     };
     for (auto& c : cases)
         if (std::string (c.name).find ("from silence") != std::string::npos)
@@ -374,6 +395,17 @@ std::vector<Sweep> zipperSweeps()
         { "Filter Drive 0 to 1, Hot, F1 0.5 Res 0.7", ParamId::filterDrive, 0.0f, 1.0f,
           { { ParamId::filterStyle, 2.0f }, { ParamId::f1Cutoff, 0.5f }, { ParamId::f1Resonance, 0.7f } } },
         { "Reso Comp 0 to 1, F1 0.5 Res 0.8", ParamId::resoComp, 0.0f, 1.0f, { { ParamId::f1Cutoff, 0.5f }, { ParamId::f1Resonance, 0.8f } } },
+        // 0.4.13. The smooth reference steps the short delay once a tick too, so for Grain the stepped figure itself is what
+        // counts (the check below holds it), not the excess.
+        { "Character 0 to 0.25, Grain", ParamId::character, 0.0f, 0.25f, { { ParamId::model, 6.0f } } },
+        { "Character 0 to 1, Grain", ParamId::character, 0.0f, 1.0f, { { ParamId::model, 6.0f } } },
+        { "Character 0.3 to 0.9, Grain", ParamId::character, 0.3f, 0.9f, { { ParamId::model, 6.0f } } },
+        { "Character 0 to 1, Noise", ParamId::character, 0.0f, 1.0f, { { ParamId::model, 7.0f } } },
+        { "Character 0 to 1, Organ", ParamId::character, 0.0f, 1.0f, {} },
+        { "Character 0 to 0.1, Organ", ParamId::character, 0.0f, 0.1f, {} },
+        { "Character 0 to 0.1, Reed", ParamId::character, 0.0f, 0.1f, { { ParamId::model, 3.0f } } },
+        { "Character 0 to 1, Metal", ParamId::character, 0.0f, 1.0f, { { ParamId::model, 4.0f } } },
+        { "Character 0 to 1, Chiptune", ParamId::character, 0.0f, 1.0f, { { ParamId::model, 5.0f } } },
     };
 }
 
@@ -496,6 +528,22 @@ int check()
     click ("Reso Comp 1 to 0 at once, Res 0.8", -65.0);
     zipper ("Filter Drive 0 to 1, Hot, F1 0.5 Res 0.7", 6.0);
     zipper ("Reso Comp 0 to 1, F1 0.5 Res 0.8", 6.0);
+    // 0.4.13: Character glides, and while it moves the short delay ramps from sample to sample. Grain's one sine leaves
+    // nothing over 4 kHz to hide a step, so the sweeps are held to an absolute figure (zipperSweeps).
+    click ("Character 0 to 1 at once, Grain", -50.0);
+    click ("Character 1 to 0 at once, Grain", -50.0);
+    click ("Character 0.3 to 0.9 at once, Grain", -50.0);
+    click ("Character 0 to 1 at once, Metal", -40.0); // under what the FM's own top sounds there
+    auto swept = [&] (const char* name, double limit) {
+        for (const auto& s : sweeps)
+            if (std::string (s.name) == name)
+                return expect (std::string ("zipper, ") + name, zipperDb (s).stepped, limit);
+        ++checks, ++failed, std::printf ("FAIL quality: no sweep %s\n", name);
+    };
+    swept ("Character 0 to 0.25, Grain", -85.0);
+    swept ("Character 0 to 1, Grain", -85.0);
+    swept ("Character 0.3 to 0.9, Grain", -85.0);
+    swept ("Character 0 to 1, Metal", -40.0);
     for (float c : { 0.0f, 0.5f, 1.0f })                        // -32.0, -22.1, -22.2
         expect ("DC, Noise at Character " + std::to_string (c).substr (0, 3), dcDb (7, c), -45.0);
     auto alias = [&] (const char* name, int model, float spread, float c, int key, bool low, double limit) {
