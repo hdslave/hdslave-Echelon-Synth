@@ -6,8 +6,10 @@
 
 **Development 0.4.12** (not yet run on the MPC) fixes the filters running away to silence with Filter Drive and a
 Resonance both near 100 %, brings the Mono stack back to its full level at Spread 0 after a chord, a moved Spread or
-another preset (it stayed 5 to 13 dB quieter until the project was opened again), keeps the host's knob on its own
-value when a pot and the page move one parameter at once, and has the page's SHIFT hints name what hdslaveOS passes on.
+another preset (it stayed 5 to 13 dB quieter until the project was opened again; a preset or state loaded over a held
+note leaves that note as it is, and the next one from silence has the full level), keeps the host's knob on its own
+value when a pot and the page move one parameter at once, plays a note whose velocity is not a number at velocity 0 (it
+silenced the instrument for good), and has the page's SHIFT hints name what hdslaveOS passes on.
 No preset or fingerprint scenario changed. It also has a picture for hdslaveOS's plug-in picker.
 
 **Development 0.4.11** tracks overlapping notes by their CLAP note IDs. Releasing one note leaves
@@ -662,7 +664,7 @@ Organ patch played by the sequencer on the song's clock in 32nd notes, swung, ev
 | stopped | 9,294 | 0.2 % |
 | 0.4.8 in Analog: Organ / Drone in Mono, Reed in Chord | 259,729 / 257,460 / 157,094 | 5.4 % / 5.4 % / 3.3 % |
 | the same, Hot with Filter Drive and Reso Comp at 100 % | 262,144 / 259,767 / 160,230 | 5.5 % / 5.4 % / 3.3 % |
-| hot Organ in Mono with feedback, Hot, Drive and Reso Comp at 100 % | 272,603 | 5.7 % |
+| hot Organ in Mono with feedback, Hot, Drive and Reso Comp at 100 % | 268,444 | 5.6 % |
 
 The pages add about 2,150 instructions to every block in every mode (0.4.0): the output's peak for the meter and
 what the page shows, published from the audio side whether a page is open or not. Without that, against 0.2.0 the

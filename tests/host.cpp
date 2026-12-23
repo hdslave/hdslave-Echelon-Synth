@@ -688,6 +688,82 @@ void testMonoLevel()
     check (std::fabs (after - fresh) < 1.0, "Chip Sequence after Wire Strike: %.1f dB against %.1f new", after, fresh);
 }
 
+// A state or a preset loaded over a held Mono note at Spread 0 leaves its eight phases where they are: put back together
+// under the note they jumped (0.15 on 0.4.12's first build). The next note from silence plays at the full level.
+void testLoadOverMono()
+{
+    testName = "load over mono";
+    Host host;
+    const auto steepest = [] (size_t from, size_t to) {
+        float s = 0.0f;
+        for (size_t i = from; i < to; ++i)
+            s = std::max (s, std::fabs (L[i] - L[i - 1]));
+        return s;
+    };
+    const auto rms = [] (size_t from, size_t to) {
+        double sum = 0.0;
+        for (size_t i = from; i < to; ++i)
+            sum += (double) L[i] * L[i];
+        return 10.0 * std::log10 (sum / (double) (to - from) + 1e-12);
+    };
+    const auto set = [] (Instance& a, const char* name, double value) { return param (a.framesDone, a.id (name), value); };
+    for (int model = 0; model < 7; ++model) // Noise steps this much by itself
+    {
+        Instance a (library, &host.clap), b (library, &host.clap);
+        a.activate(), b.activate();
+        clearOut();
+        b.render (128, 128, { set (b, "Model", model), set (b, "Spread", 0.0), set (b, "Decay/Release", 0.1) }, L, R, nullptr);
+        b.render (48000, 128, { on (b.framesDone, 48, 0.8) }, L, R, nullptr);
+        const double fresh = rms (24000, 48000);
+        clearOut();
+        a.render (128, 128, { set (a, "Model", model), set (a, "Spread", 0.4), set (a, "Decay/Release", 0.1) }, L, R, nullptr);
+        a.render (48000, 128, { on (a.framesDone, 48, 0.8) }, L, R, nullptr);
+        a.render (24064, 128, { set (a, "Spread", 0.0) }, L, R, nullptr);
+        const size_t at = L.size();
+        check (a.load (a.save()), "model %d: the state that plays loads", model);
+        a.render (24064, 128, {}, L, R, nullptr);
+        const float step = steepest (at, at + 64), before = steepest (at - 9600, at);
+        check (step < 1.5f * before, "model %d: no jump at a load over the note (%g, %g before it)", model, step, before);
+        // Let go, and a new note as soon as nothing sounds, long before the instance is at rest.
+        clearOut();
+        a.render (4096, 128, { off (a.framesDone, 48) }, L, R, nullptr);
+        clearOut();
+        a.render (48000, 128, { on (a.framesDone, 48, 0.8) }, L, R, nullptr);
+        const double after = rms (24000, 48000);
+        check (std::fabs (after - fresh) < 1.0, "model %d: the next note, %.1f dB against %.1f new", model, after, fresh);
+    }
+    // Another preset, its model and all, over the first one's note: 0.08 is the new model's own start, 0.26 the jump.
+    Instance a (library, &host.clap);
+    check (a.preset ("init"), "Init loads");
+    a.activate (44100.0);
+    clearOut();
+    a.render (44096, 128, { on (128, 48, 0.8) }, L, R, nullptr);
+    const size_t at = L.size();
+    check (a.preset ("chip-sequence"), "Chip Sequence loads over it");
+    a.render (22016, 128, {}, L, R, nullptr);
+    check (steepest (at, at + 64) < 0.13f, "Chip Sequence over Init's note: a step of %g", steepest (at, at + 64));
+}
+
+// A velocity that is not a number plays as 0. (Through 0.4.11 it stayed in the voice, and no note sounded after it.)
+void testVelocityNotANumber()
+{
+    testName = "velocity not a number";
+    Host host;
+    for (int envMode = 0; envMode < 3; ++envMode)
+        for (int playMode = 0; playMode < 3; ++playMode)
+        {
+            Instance a (library, &host.clap);
+            a.activate();
+            clearOut();
+            a.render (128, 128, { param (0, a.id ("Env Mode"), envMode), param (0, a.id ("Play Mode"), playMode) }, L, R, nullptr);
+            a.render (24064, 128, { on (a.framesDone, 48, (double) NAN), off (a.framesDone + 12000, 48) }, L, R, nullptr);
+            clearOut();
+            a.render (24064, 128, { on (a.framesDone, 50, 0.8), off (a.framesDone + 12000, 50) }, L, R, nullptr);
+            check (std::all_of (L.begin(), L.end(), [] (float x) { return std::isfinite (x); }) && peakOf (L) > 1e-3f,
+                   "Env Mode %d, Play Mode %d: the next note sounds, every sample finite", envMode, playMode);
+        }
+}
+
 void testWidth()
 {
     testName = "width";
@@ -1886,6 +1962,8 @@ int main (int argc, char** argv)
     testFeedback();
     testDrivenResonance();
     testMonoLevel();
+    testLoadOverMono();
+    testVelocityNotANumber();
     testWidth();
     testRates();
     testTail();

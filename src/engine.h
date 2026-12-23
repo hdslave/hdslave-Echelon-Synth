@@ -314,7 +314,7 @@ public:
         if (key < 0 || key > 127)
             return;
         const NoteAddress address { key, channel, noteId };
-        const float v = velocity > 1.0f ? 1.0f : velocity < 0.0f ? 0.0f : velocity;
+        const float v = velocity > 1.0f ? 1.0f : velocity > 0.0f ? velocity : 0.0f; // not a number: 0
         ++triggerCount;
         if (sequenceMode())
             audition (address, v);
@@ -1133,7 +1133,7 @@ private:
             for (int s = 0; s < slotCount; ++s)
                 if ((restartDue >> s) & 1u)
                     restartSlot (s);
-        if (changes && ! chordBuilt)
+        if (changes && ! chordBuilt && ! heard)
             gatherUnison();
         restartDue = 0;
         controlDue = true;
@@ -1141,8 +1141,10 @@ private:
     // At Spread 0 the Mono stack is one note eight times, and its level is set by how far apart the eight phases lie: they
     // keep their places for as long as Spread stays there. A Spread moved away and back, a chord or another preset leaves
     // them anywhere, and the stack then played 5 to 10 dB under the same patch opened new. So where that is not heard (a
-    // note from silence, a Model or Play Mode switch) a scattered stack goes back to its starting places; one that never
-    // left them keeps its phases as they are.
+    // note from silence, a Model or Play Mode switch once it has faded out) a scattered stack goes back to its starting
+    // places; one that never left them keeps its phases as they are. All eight restart, a step in the sound, so never
+    // while the voice is heard: a state or preset loaded over a held note leaves them, and the next note from silence
+    // gathers them.
     __attribute__ ((noinline)) void gatherUnison()
     {
         if (knob[ParamId::spread] > 0.0f)
@@ -1931,7 +1933,7 @@ private:
         if (snap)
             f1CutoffNow = knob[ParamId::f1Cutoff], f2CutoffNow = knob[ParamId::f2Cutoff], tuneNow = knob[ParamId::tune],
             spreadNow = knob[ParamId::spread];
-        if (snap && ! chordBuilt)
+        if (snap && ! chordBuilt && (unheardBefore || unheard())) // a state loaded over a sounding voice snaps too (settle)
             gatherUnison();
         const float env = envLevel, lfo = lfoSlewed;
         const float pitchMod = tuneNow + bend + knob[ParamId::lfoToPitch] * lfoToPitchSemitones * lfo;
