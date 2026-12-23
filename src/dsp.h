@@ -675,6 +675,29 @@ struct Svf
         low = v2;
         high = x - k * v1 - v2;
     }
+    // The damping of runSaturating where last sample's coefficients predict too much of it. Damped far too hard for one
+    // sample, the trapezoidal step turns the band pass's state over instead of holding it back, and the next sample's
+    // prediction, from those coefficients, has no damping at all: at high cutoffs, driven hard (Filter Drive), the two
+    // took turns and the filter ran away to infinity, silent until the plug-in was opened again. So past
+    // predictionLimit the band pass v is solved for: v (1 + g (g + k)) + g sat v^3 = drive, one root, by Newton's steps
+    // from a value over it. The step then loses energy whatever comes in.
+    static constexpr float predictionLimit = 16.0f;
+    ECHELON_APART float solvedDamping (float drive) const
+    {
+        const float d = 1.0f + g * (g + k), c = g * sat, y = std::fabs (drive);
+        // Over the root twice: without the cubic term, and by cbrt (z) <= (z + 2) / 3. From there every step comes down.
+        const float linear = y / d, cubic = (y / c + 2.0f) * (1.0f / 3.0f);
+        float v = linear < cubic ? linear : cubic;
+        for (int i = 0; i < 32; ++i)
+        {
+            const float next = (2.0f * c * v * v * v + y) / (d + 3.0f * c * v * v);
+            const bool there = ! (next < v * 0.9999f);
+            v = next;
+            if (there)
+                break;
+        }
+        return k + sat * v * v;
+    }
     // The same with saturation: the damping is k + sat * bp^2, worked out each sample from the band pass that the last
     // sample's coefficients predict (one sample late, the oscillation's pitch would drift up to a semitone at high
     // cutoffs). Loud signals near the cutoff are held back, and where k is below zero the filter holds a steady tone
@@ -683,7 +706,9 @@ struct Svf
     {
         const float v3 = x - ic2;
         const float bp = a1 * (ic1 + g * v3);
-        const float damping = k + sat * bp * bp;
+        float damping = k + sat * bp * bp;
+        if (__builtin_expect (damping * g > predictionLimit, false))
+            damping = solvedDamping (ic1 + g * v3);
         a1 = 1.0f / (1.0f + g * (g + damping));
         a2 = g * a1;
         a3 = g * a2;
@@ -717,6 +742,8 @@ struct Svf
         {
             const float bp = a1 * (ic1 + g * v3);
             damping = k + sat * bp * bp;
+            if (__builtin_expect (damping * g > predictionLimit, false))
+                damping = solvedDamping (ic1 + g * v3);
             a1 = 1.0f / (1.0f + g * (g + damping));
         }
         const float u = a1 * (ic1 + g * v3) * knee, q = u * u;

@@ -117,11 +117,12 @@ struct Plugin
     std::atomic<bool> redraw16Asked { false };
     struct ScreenEvent
     {
-        uint16_t type; // CLAP_EVENT_PARAM_GESTURE_BEGIN, _VALUE, _GESTURE_END
+        uint16_t type; // CLAP_EVENT_PARAM_GESTURE_BEGIN, _VALUE, _GESTURE_END, or superseded
         uint32_t id;
         float value;
     };
     static constexpr uint32_t queueSize = 256;
+    static constexpr uint16_t superseded = 0xffff; // a value the host has set since: not told (tellHost)
     ScreenEvent queue[queueSize] {};
     std::atomic<uint32_t> queueWrite { 0 }, queueRead { 0 };
     bool dragOpen = false;    // main thread: the XY drag's gestures are open
@@ -183,19 +184,54 @@ void clearRedraw16 (Plugin& p)
     std::atomic_thread_fence (std::memory_order_seq_cst);
 }
 
+// The rows the host sets in `in`, a bit each.
+__attribute__ ((noinline)) void hostRows (const clap_input_events* in, uint64_t (&rows)[2])
+{
+    const uint32_t count = in->size (in);
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        const auto* e = in->get (in, i);
+        if (e->space_id != CLAP_CORE_EVENT_SPACE_ID || e->type != CLAP_EVENT_PARAM_VALUE)
+            continue;
+        const int row = paramIndex (reinterpret_cast<const clap_event_param_value*> (e)->param_id);
+        if (row >= 0)
+            rows[row / 64] |= 1ull << (row % 64);
+    }
+}
+
 // The values the pages set, told to the host (so its copy, its automation and its knobs follow): the SP-16 page's
 // queue first, in order, then the MPC page's rows. What the host refuses waits for the next call, which is asked for.
 // With no queue (a flush may come without one) everything waits.
-void tellHost (Plugin& p, const clap_output_events* out)
+// `in`: the host's own events still to come in this call. A value it sets there is newer than one a page set before:
+// the engine ends on the host's, so the page's is not told (its gesture still is). Told, the host's copy (its knob, its
+// readout) stayed on the page's older value.
+void tellHost (Plugin& p, const clap_output_events* out, const clap_input_events* in = nullptr)
 {
-    if (out == nullptr)
-        return;
-    bool refused = false;
     uint32_t r = p.queueRead.load (std::memory_order_relaxed);
-    for (const uint32_t w = p.queueWrite.load (std::memory_order_acquire); r != w; ++r)
+    const uint32_t w = p.queueWrite.load (std::memory_order_acquire);
+    uint64_t waiting[2] = {}, theirs[2] = {};
+    for (int word = 0; word < 2; ++word) // taken before the host's are left out: a page edit from here on is the next call's
+        if (p.outgoing[word].load (std::memory_order_relaxed) != 0)
+            waiting[word] = p.outgoing[word].exchange (0, std::memory_order_acquire);
+    if (r == w && (waiting[0] | waiting[1]) == 0)
+        return;
+    if (in != nullptr)
+    {
+        hostRows (in, theirs);
+        waiting[0] &= ~theirs[0], waiting[1] &= ~theirs[1];
+        for (uint32_t i = r; i != w; ++i)
+        {
+            auto& ev = p.queue[i % Plugin::queueSize]; // this side's until queueRead passes it
+            const int row = ev.type == CLAP_EVENT_PARAM_VALUE ? paramIndex (ev.id) : -1;
+            if (row >= 0 && ((theirs[row / 64] >> (row % 64)) & 1u) != 0)
+                ev.type = Plugin::superseded;
+        }
+    }
+    bool refused = out == nullptr;
+    for (; r != w && ! refused; ++r)
     {
         const auto& ev = p.queue[r % Plugin::queueSize];
-        bool ok;
+        bool ok = true;
         if (ev.type == CLAP_EVENT_PARAM_VALUE)
         {
             clap_event_param_value e {};
@@ -205,7 +241,7 @@ void tellHost (Plugin& p, const clap_output_events* out)
             e.value = ev.value;
             ok = out->try_push (out, &e.header);
         }
-        else
+        else if (ev.type != Plugin::superseded)
         {
             clap_event_param_gesture g {};
             g.header = { sizeof (g), 0, CLAP_CORE_EVENT_SPACE_ID, ev.type, 0 };
@@ -219,14 +255,13 @@ void tellHost (Plugin& p, const clap_output_events* out)
         }
     }
     p.queueRead.store (r, std::memory_order_release);
-    for (int word = 0; word < 2 && ! refused; ++word)
+    for (int word = 0; word < 2; ++word)
     {
-        if (p.outgoing[word].load (std::memory_order_relaxed) == 0)
-            continue;
-        uint64_t rows = p.outgoing[word].exchange (0, std::memory_order_acquire);
-        for (uint32_t i = 0; rows != 0; ++i, rows >>= 1)
+        uint64_t rows = waiting[word];
+        for (uint32_t i = 0; rows != 0 && ! refused; ++i)
         {
-            if ((rows & 1u) == 0)
+            const uint64_t bit = 1ull << i;
+            if ((rows & bit) == 0)
                 continue;
             const uint32_t index = (uint32_t) word * 64u + i;
             clap_event_param_value e {};
@@ -234,10 +269,16 @@ void tellHost (Plugin& p, const clap_output_events* out)
             e.param_id = paramTable[index].id;
             e.note_id = e.port_index = e.channel = e.key = -1;
             e.value = p.values[index].load (std::memory_order_relaxed);
-            if (! out->try_push (out, &e.header))
-                p.outgoing[word].fetch_or (1ull << i, std::memory_order_relaxed), refused = true;
+            if (out->try_push (out, &e.header))
+                rows &= ~bit;
+            else
+                refused = true;
         }
+        if (rows != 0) // these wait
+            p.outgoing[word].fetch_or (rows, std::memory_order_relaxed);
     }
+    if (out == nullptr)
+        return;
     if (refused && p.host != nullptr)
     {
         if (p.active && p.host->request_process != nullptr)
@@ -363,7 +404,7 @@ void handle (Plugin& p, const clap_event_header* e)
 void paramsFlush (const clap_plugin* plugin, const clap_input_events* in, const clap_output_events* out)
 {
     auto& p = of (plugin);
-    tellHost (p, out);
+    tellHost (p, out, in);
     const uint32_t count = in != nullptr ? in->size (in) : 0;
     for (uint32_t i = 0; i < count; ++i)
     {
@@ -850,7 +891,7 @@ clap_process_status pluginProcess (const clap_plugin* plugin, const clap_process
     }
 
     // The values the page set go to the host first, at the frame the engine takes them.
-    tellHost (p, process->out_events);
+    tellHost (p, process->out_events, process->in_events);
 
     // Events at the block's first frame come first, the page's presses after them (as a note on that frame would be),
     // the transport after both.

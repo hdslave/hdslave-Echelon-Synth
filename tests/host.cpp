@@ -617,6 +617,77 @@ void testFeedback()
 }
 
 // Width 0 centres the wet output; the dry is always centred.
+// Filter Drive at the top with a filter at full Resonance: each case ran away to infinity on 0.4.11 within a dozen notes
+// (the saturation's damping was worked out from the last sample's coefficients), and stayed silent until opened again.
+void testDrivenResonance()
+{
+    testName = "driven resonance";
+    Host host;
+    struct Case { float cutoff; int key; };
+    for (const Case c : { Case { 0.80f, 72 }, Case { 0.85f, 36 }, Case { 0.85f, 48 }, Case { 0.85f, 72 }, Case { 0.90f, 60 }, Case { 0.90f, 72 } })
+        for (int style = 0; style < 2; ++style) // Digital's filter, then with Reso Comp (Svf::runAnalog)
+        {
+            Instance a (library, &host.clap);
+            check (a.preset ("wire-strike"), "Wire Strike loads");
+            a.activate (44100.0, 128);
+            std::vector<Event> events { param (0, a.id ("Filter Drive"), 1.0), param (0, a.id ("F2 Resonance"), 1.0),
+                                        param (0, a.id ("F2 Cutoff"), c.cutoff), param (0, a.id ("Reso Comp"), style == 0 ? 0.0 : 0.5) };
+            constexpr int notes = 14;
+            for (int n = 0; n < notes; ++n)
+                events.push_back (on (128 + (uint64_t) n * 17640, c.key, 1.0)), events.push_back (off (128 + (uint64_t) n * 17640 + 13230, c.key));
+            clearOut();
+            a.render (128 + notes * 17640, 128, events, L, R, nullptr);
+            size_t bad = 0;
+            for (float x : L)
+                bad += ! std::isfinite (x);
+            check (bad == 0 && peakOf (L) < 4.0f, "F2 at %.2f, key %d, Comp %d: every sample finite (%zu not, peak %g)", c.cutoff, c.key,
+                   style, bad, bad == 0 ? peakOf (L) : 0.0f);
+            check (peakOf (L, L.size() - 17640) > 1e-3f, "and the last note sounds (%g)", peakOf (L, L.size() - 17640));
+        }
+}
+
+// At Spread 0 the Mono stack plays as loud as in a new instance whatever was played before: Spread moved away and back,
+// a chord, another preset. (0.4.11: 5 to 13 dB quieter, until the project was opened again.)
+void testMonoLevel()
+{
+    testName = "mono level";
+    Host host;
+    auto note = [&] (Instance& a, int key) { // a C3 held a second, its level once it stands; then silence
+        const uint64_t at = a.framesDone;
+        clearOut();
+        a.render (48000 * 3, 128, { on (at + 4800, key, 0.8), off (at + 4800 + 48000, key) }, L, R, nullptr);
+        double sum = 0.0;
+        for (size_t i = 4800 + 9600; i < 4800 + 48000; ++i)
+            sum += (double) L[i] * L[i];
+        return 10.0 * std::log10 (sum / 38400.0 + 1e-12);
+    };
+    auto put = [&] (Instance& a, const char* name, double value) {
+        clearOut();
+        a.render (128, 128, { param (a.framesDone, a.id (name), value) }, L, R, nullptr);
+    };
+    for (int model = 0; model < 8; ++model)
+    {
+        Instance a (library, &host.clap);
+        a.activate();
+        put (a, "Model", model), put (a, "Spread", 0.0);
+        const double fresh = note (a, 48);
+        put (a, "Spread", 0.55), note (a, 48), put (a, "Spread", 0.0);
+        const double back = note (a, 48);
+        check (std::fabs (back - fresh) < 1.0, "model %d: Spread away and back, %.1f dB against %.1f new", model, back, fresh);
+        put (a, "Play Mode", 1.0), note (a, 55), note (a, 41), put (a, "Play Mode", 0.0);
+        const double chord = note (a, 48);
+        check (std::fabs (chord - fresh) < 1.0, "model %d: after chords, %.1f dB against %.1f new", model, chord, fresh);
+    }
+    Instance a (library, &host.clap), b (library, &host.clap);
+    a.activate(), b.activate();
+    check (a.preset ("chip-sequence") && b.preset ("wire-strike"), "both presets load");
+    const double fresh = note (a, 48);
+    note (b, 48), note (b, 48);
+    b.preset ("chip-sequence");
+    const double after = note (b, 48);
+    check (std::fabs (after - fresh) < 1.0, "Chip Sequence after Wire Strike: %.1f dB against %.1f new", after, fresh);
+}
+
 void testWidth()
 {
     testName = "width";
@@ -876,6 +947,22 @@ void testScreen (const std::string& folder)
     check (std::any_of (a.told.begin(), a.told.end(), [] (auto& v) { return v.first == id::model && v.second == 1.0; }), "the next block reports Model");
     check (peakOf (L) > 0.01f, "the audition sounds (%g)", peakOf (L));
     block (48000);
+    // The page's edit and the host's own value of one parameter in the same block: the engine ends on the host's, so the
+    // page's older one is not told after it.
+    {
+        const double was = a.value ("Model");
+        check (in (MELODEE_SCREEN_PUSH) && a.value ("Model") != was, "Push on MODEL again");
+        a.told.clear();
+        set ({ { id::model, 5.0 } });
+        const auto told = std::find_if (a.told.rbegin(), a.told.rend(), [] (auto& v) { return v.first == id::model; });
+        check (a.value ("Model") == 5.0 && (told == a.told.rend() || told->second == 5.0), "a pot's value in the page edit's block stands (told %g)",
+               told == a.told.rend() ? 5.0 : told->second);
+        in (MELODEE_SCREEN_PUSH), set ({ { id::spread, a.value ("Spread") } });
+        check (std::any_of (a.told.begin(), a.told.end(), [] (auto& v) { return v.first == id::model && v.second == 6.0; }),
+               "another parameter's value leaves the page's report be");
+        set ({ { id::model, was } });
+        block (48000);
+    }
     // ENV: AR to Drone latches the drone at once (D1), which every page shows; Shift+Push lets it go.
     check (in (MELODEE_SCREEN_WHEEL, 2) && in (MELODEE_SCREEN_WHEEL, 1) && ! in (MELODEE_SCREEN_WHEEL, 1) && in (MELODEE_SCREEN_WHEEL, -1),
            "the wheel to ENV, on to PING (stopping there) and back");
@@ -1130,6 +1217,32 @@ void testScreen (const std::string& folder)
     check (screen->draw (b.plugin, &frame) && older.redraws > 0 && older.keyCalls == 0, "the older host: paints asked for, no keys()");
     frame.pixels = pixels.data();
 
+    // Holding SHIFT names the way in this host leaves: hdslaveOS (it offers keys()) keeps Shift+Push for Back, so PLAY,
+    // STEPS and KEYS name the PING chip, the MENU stop and ERASE there, and Shift+Push elsewhere.
+    for (int page = 0; page < 3; ++page)
+    {
+        std::vector<uint32_t> held[2];
+        for (int keys = 0; keys < 2; ++keys)
+        {
+            Host other;
+            other.offerKeys = keys == 1;
+            Instance b (library, &other.clap);
+            b.activate();
+            const auto* s = static_cast<const melodee_screen_t*> (b.plugin->get_extension (b.plugin, MELODEE_SCREEN_CLAP));
+            for (int i = 0; i < page; ++i)
+            {
+                melodee_screen_input_t e { MELODEE_SCREEN_STEP, 1, 0u };
+                s->input (b.plugin, &e);
+            }
+            held[keys].assign (320 * 218, 0);
+            melodee_screen_frame_t f = frame;
+            f.pixels = held[keys].data(), f.shift = 1, f.redraw_all = 1, f.time_ms = 1000;
+            s->draw (b.plugin, &f);
+            if (keys == 1 && ! folder.empty())
+                writePng ((folder + "/screen-shift-" + std::to_string (page) + ".png").c_str(), held[1].data(), 320, 218, 320, 2);
+        }
+        check (held[0] != held[1], "page %d: SHIFT's hint follows the host's keys", page);
+    }
     // A host with only sample.screen-host/1 (the sample SDK's name for host 2's table): its keys() takes ERASE too.
     Host sampleSdk;
     sampleSdk.offerMelodee = false, sampleSdk.offerSample = true;
@@ -1545,6 +1658,18 @@ void testSp16 (const std::string& folder)
         check (lastX == a.value ("Spread") && lastY == a.value ("Character"), "its last values told are where it let go (%g %g)", lastX, lastY);
     }
 
+    // The page's edit and the host's own value of one parameter in the same block: the host's stands. The gesture is told.
+    {
+        a.sent.clear();
+        tap (100, 44 + 20);
+        set ({ { "Model", 5.0 } });
+        check (a.value ("Model") == 5.0 && std::none_of (a.sent.begin(), a.sent.end(), [&] (auto& e) {
+                   return e.type == CLAP_EVENT_PARAM_VALUE && e.id == a.id ("Model") && e.value != 5.0; }),
+               "a value the host set in the page edit's block stands");
+        paired ("its gesture");
+        block (48000 / 2);
+    }
+
     // A host that refuses the events: they wait, in order, and a block is asked for.
     {
         a.sent.clear();
@@ -1759,6 +1884,8 @@ int main (int argc, char** argv)
     testLoads();
     testSettingsWithNote();
     testFeedback();
+    testDrivenResonance();
+    testMonoLevel();
     testWidth();
     testRates();
     testTail();

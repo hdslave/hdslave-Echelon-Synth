@@ -4,6 +4,12 @@
 
 **Current release 0.4.10**. Wire Strike adds a sustained metallic FM hit.
 
+**Development 0.4.12** (not yet run on the MPC) fixes the filters running away to silence with Filter Drive and a
+Resonance both near 100 %, brings the Mono stack back to its full level at Spread 0 after a chord, a moved Spread or
+another preset (it stayed 5 to 13 dB quieter until the project was opened again), keeps the host's knob on its own
+value when a pot and the page move one parameter at once, and has the page's SHIFT hints name what hdslaveOS passes on.
+No preset or fingerprint scenario changed. It also has a picture for hdslaveOS's plug-in picker.
+
 **Development 0.4.11** tracks overlapping notes by their CLAP note IDs. Releasing one note leaves
 other held notes of the same pitch sounding.
 
@@ -237,7 +243,8 @@ Reso Comp follow Key Track.
 - **hdslaveOS 0.11 keeps Shift+Push for Back** (unless the device's stock controls are set). There the printed
   **ERASE** key does decision D3's two removals: it lets go of a held Drone on any page, and clears the keys on KEYS.
   Echelon takes ERASE through `melodee.screen-host/2` only while there is something to remove, so ERASE lights then
-  and keeps its own job otherwise. The hints name ERASE on hdslaveOS 0.11 and Shift+Push on older hosts. PLAY's
+  and keeps its own job otherwise. Holding SHIFT names these ways in on hdslaveOS (ERASE, the PING chip, the MENU
+  stop) and Shift+Push on older hosts. PLAY's
   wheel goes on past ENV to a **PING** chip, and Ping stays on SPRING's button row too (0.4.1).
 - **STEPS' MENU stop** (0.4.1, the way to Copy / Paste / Undo without Shift+Push): turning past step 8 always passes
   step 8, so the step comes after the choice. MENU's menu offers **Copy a Step**, **Paste to a Step**, **Undo Paste**

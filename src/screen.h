@@ -1525,11 +1525,12 @@ private:
                     r.box (up ? tx + tw + 1 + j : tx + tw + 4 - j, ty - 3 + j, 1, 7 - 2 * j, volt);
             }
         }
-        if (h.shift) // what Shift+Push does here (D3)
+        if (h.shift) // what Shift+Push does here (D3); hdslaveOS keeps it for Back, so there the way in without it
         {
-            const char* what = shown.drone ? (eraseKey ? "SHIFT+PUSH OR ERASE: RELEASE DRONE" : "SHIFT+PUSH: RELEASE DRONE")
-                             : page == play ? "SHIFT+PUSH: PING TANK" : page == steps ? "SHIFT+PUSH: COPY / PASTE / UNDO"
-                             : page == keys ? (eraseKey ? "SHIFT+PUSH OR ERASE: CLEAR KEYS" : "SHIFT+PUSH: CLEAR KEYS") : "";
+            const char* what = shown.drone ? (eraseKey ? "ERASE: RELEASE DRONE" : "SHIFT+PUSH: RELEASE DRONE")
+                             : page == play ? (eraseKey ? "PING: TURN PAST ENV, THEN PUSH" : "SHIFT+PUSH: PING TANK")
+                             : page == steps ? (eraseKey ? "COPY / PASTE / UNDO: TURN PAST STEP 8" : "SHIFT+PUSH: COPY / PASTE / UNDO")
+                             : page == keys ? (eraseKey ? "ERASE: CLEAR KEYS" : "SHIFT+PUSH: CLEAR KEYS") : "";
             if (*what)
             {
                 r.box (4, 24, r.w - 8, 16, carbonUp);

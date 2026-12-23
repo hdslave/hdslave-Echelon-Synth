@@ -117,6 +117,7 @@ constexpr double returnOverTop = 0.5;
 // within the 0.9-6.9 dB of the demo's self-sustaining patches (../Plans/echelon-lineage-check.md). The limit is on the
 // loop, so a wetter, longer spring raises it more.
 constexpr float returnKnee = 0.063f, returnCeiling = 0.098f;
+constexpr float startPhaseStep = 0.03f, startPhaseSlack = 0.005f; // a turn; see gatherUnison
 constexpr float loopSeed = 1.0e-5f; // the push a loop set to run away gets when nothing circulates
 // Resonance past resonanceSatStart (L2): the filter saturates more and more, and its damping falls on below zero, so
 // from about 87 % of the knob it holds a tone at its cutoff, at about the same amplitude whatever the cutoff: about
@@ -1112,7 +1113,7 @@ private:
     __attribute__ ((noinline)) void applySwitch (bool heard = false)
     {
         const Model next = modelKnob();
-        const bool wasTwice = twiceRateModel (built);
+        const bool wasTwice = twiceRateModel (built), changes = next != built || chordBuilt;
         if (next != built)
         {
             built = next;
@@ -1132,8 +1133,30 @@ private:
             for (int s = 0; s < slotCount; ++s)
                 if ((restartDue >> s) & 1u)
                     restartSlot (s);
+        if (changes && ! chordBuilt)
+            gatherUnison();
         restartDue = 0;
         controlDue = true;
+    }
+    // At Spread 0 the Mono stack is one note eight times, and its level is set by how far apart the eight phases lie: they
+    // keep their places for as long as Spread stays there. A Spread moved away and back, a chord or another preset leaves
+    // them anywhere, and the stack then played 5 to 10 dB under the same patch opened new. So where that is not heard (a
+    // note from silence, a Model or Play Mode switch) a scattered stack goes back to its starting places; one that never
+    // left them keeps its phases as they are.
+    __attribute__ ((noinline)) void gatherUnison()
+    {
+        if (knob[ParamId::spread] > 0.0f)
+            return;
+        bool scattered = false;
+        for (int s = 1; s < slotCount; ++s)
+        {
+            float d = phase[s] - phase[0] - (float) s * startPhaseStep;
+            d -= d < -0.5f ? -1.0f : d > 0.5f ? 1.0f : 0.0f;
+            scattered |= d < -startPhaseSlack || d > startPhaseSlack;
+        }
+        if (scattered)
+            for (int s = 0; s < slotCount; ++s)
+                restartSlot (s);
     }
 
     // --- The envelope ----------------------------------------------------------------------------------------------
@@ -1316,7 +1339,7 @@ private:
     // note sounds the same whenever it comes.
     void restartSlot (int s)
     {
-        phase[s] = (float) s * 0.03f; // close starting phases: a unison stack starts near full level
+        phase[s] = (float) s * startPhaseStep; // close starting phases: a unison stack starts near full level
         phaseB[s] = phase[s] + 0.1f;
         foldPrevU[s] = foldPrevF[s] = foldPrevX[s] = 0.0f;
         foldCarryAt[s] = -1;
@@ -1908,6 +1931,8 @@ private:
         if (snap)
             f1CutoffNow = knob[ParamId::f1Cutoff], f2CutoffNow = knob[ParamId::f2Cutoff], tuneNow = knob[ParamId::tune],
             spreadNow = knob[ParamId::spread];
+        if (snap && ! chordBuilt)
+            gatherUnison();
         const float env = envLevel, lfo = lfoSlewed;
         const float pitchMod = tuneNow + bend + knob[ParamId::lfoToPitch] * lfoToPitchSemitones * lfo;
         const int m = (int) built;
