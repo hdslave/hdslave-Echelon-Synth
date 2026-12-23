@@ -440,10 +440,11 @@ The previews as played span 12 LU: Kicks −14.0, Interval Stack −15.0, Stack 
 Grain Cloud −23.0, Metal Steps −23.2, Chip Sequence −25.9, Metal Rhythm −26.1 LUFS (its hits peaking 23.8 dB over its
 loudness). Chip Sequence's Output is 0.85 (the others' 0.6–0.62): at 0.6 it played at −32.0 LUFS.
 
-## Sound quality (measured, 0.4.2 to 0.4.4, and 0.4.8)
+## Sound quality (measured, 0.4.2 to 0.4.4, 0.4.8 and 0.4.13)
 
 Nothing here was judged by ear. `make quality` (`tests/quality.cpp`) measures what an ear tends to catch first,
-and `make test` runs `quality check`: 44 limits (0.4.8 added 11, "Filter Style" below). 0.4.1 fails each of the first 23, and 0.4.3 ten of 0.4.4's: the nine
+and `make test` runs `quality check`: 52 limits (0.4.8 added 11, "Filter Style" below, and 0.4.13 eight, "Character"
+below, all of which 0.4.11 fails). 0.4.1 fails each of the first 23, and 0.4.3 ten of 0.4.4's: the nine
 new on aliasing and the top of the band, and Drone's at Spread 1 tightened (the tenth new one, a state loaded while a
 note sounds, it passes).
 
@@ -592,6 +593,31 @@ What is left:
 - **Notes move at once, by design:** a legato key reads −51.0 dB and Attack 0 from silence −34 dB.
 - **The runaway's DC:** at Spring Mix 0.5 and Decay 1.0 the self-sustaining return sits 31 dB under its RMS (the
   return limiter is asymmetric after the loop's DC blocker). Changing it moves every spring and Reed Chord's with it.
+
+### Character (0.4.13)
+
+Dragging the SP-16's XY field crackled in Grain and Noise. Character followed the knob at once, and in those two models
+it is the Short Delay: the delay was read from a new place every 16 frames while it moved, about 3,000 jumps a second,
+and its feedback repeated each of them. The knob now glides as the levels do (10 ms), and while it moves the delay's
+time and mix go from sample to sample, until the delay has arrived (its own 30 ms glide; half a second at most). Metal's FM depth
+goes from sample to sample too: its steps were a step in the phase of every oscillator. Elsewhere (the folds,
+Chiptune's pulse width) the glide alone is enough.
+
+| Peak over 4 kHz, dB under the note's own | 0.4.11 | 0.4.13 | the knob still |
+|---|---|---|---|
+| Grain, Character 0 to 1 at once / 1 to 0 | −12.2 / −19.5 | −54.6 / −68.8 | −99.9 (at 1) |
+| Grain, Character 0.3 to 0.9 at once | −36.7 | −100.0 | |
+| Grain, a sweep 0 to 1 / 0 to 0.25 / 0.3 to 0.9 | −37.2 / −49.1 / −50.4 | −93.1 / −104.9 / −98.5 | |
+| Metal, Character 0 to 1 at once / 0 to 0.3 | −21.1 / −31.7 | −45.7 / −78.4 | −45.5 (at 1) |
+| Metal, a sweep 0 to 1 | −31.3 | −45.6 | |
+
+Grain is held to these figures themselves, not to an excess over a smooth sweep as the other knobs are: the smooth
+sweep stepped the delay every 16 frames as well (−41.1 dB, 0 to 1), so an excess would have hidden the fault. Noise's,
+the folds' and Chiptune's own highs at the value reached are as loud as anything a move adds (−1.8 to −36.7 dB), so
+no limit is set for them.
+
+With the knob still, every model plays as before, to the bit, and the 156 fingerprint scenarios from before have not
+moved. A move that comes with a note after silence is in place for the note, as before.
 
 ### Filter Style, Filter Drive and Reso Comp (0.4.8)
 
@@ -812,6 +838,10 @@ from 10.2 %); on the MPC 4.4–7.3 % and 5.3–9.4 %. With both resonances at 10
 saturation has faded out there), but Reso Comp at 100 % still runs Filter Style's code. Baseline `build/Echelon-sp16.clap`
 0.4.7 SHA-256 `9f2783ae…60c5`, 0.4.8 `b58c151d…ec6a`; the first callback was not measured again.
 
+**0.4.13** costs 178–882 guest instructions a callback more on the SP-16 (0.3–1.2 %) with Character still, 49 stopped,
+for the glide and the transpose; the largest 189 to 1,099. While Character moves, Metal, Grain and Noise take
+1.8–2.0 % more than 0.4.11 did for the same drag, at most 1,735 at their largest (0.1 % of a callback's time).
+
 **The pages.** A frame of each page's paint, as its host paints it. MPC (`tools/bench.sh`, callgrind, a frame every
 40 ms; 72 M cycles of one A55 core between frames):
 
@@ -827,9 +857,13 @@ fastest: 32.9 M cycles of the 996 MHz A9 between frames; average / largest; meas
 
 | PERFORM moving | PERFORM, an XY drag | PERFORM at rest | STEPS playing | KEYS, E1 turning | SOUND, F1 Cutoff turning | a whole repaint |
 |---|---|---|---|---|---|---|
-| 1,943,919 / 2,754,194 | 2,341,612 / 2,722,762 | 1,272 | 391,400 / 1,715,011 | 1,675,047 / 1,820,882 | 1,243,685 / 1,387,738 | 1,779,947 / 1,883,467 |
+| 1,742,002 / 2,279,556 | 1,470,174 / 1,930,510 | 1,581 | 374,616 / 1,694,795 | 1,230,633 / 1,454,382 | 843,545 / 1,063,160 | 1,770,284 / 1,873,843 |
 
-At one instruction a cycle the busiest SP-16 frame is 8.4 % of the time between frames, on the host's UI thread,
+These are 0.4.13's: PERFORM moving 11.3 % less on average and 17.9 % less at its largest than 0.4.11, an XY drag 37.8
+and 29.9 % less, KEYS 25.9 and 19.5 %, SOUND 32.2 and 23.4 %. A drag with a finger down, its lines and its two values
+drawn too, takes 1,458,864 / 1,853,491. The strands are drawn as they were, at the same times.
+
+At one instruction a cycle the busiest SP-16 frame is 6.9 % of the time between frames, on the host's UI thread,
 beside the audio on the same cores. At rest both pages find nothing to draw.
 
 **The strands (decision D5).** `tests/strands.cpp` draws the eight strands over the whole page, in three tiers, each
@@ -879,9 +913,13 @@ devices, only while playing or for 4 seconds after an input: the pages above dra
   self-oscillating tone is Digital's (within 1 cent and 0.1 dB at 90 %, to the sample at 100 %), and Drive at its top
   lowers it 11–13 dB at the same pitch; the runaway's bound
   and its limiter hold with Reso Comp at 100 % (Digital, and Hot driven), its level within 4.5 dB of its own.
+  0.4.13: Character's glide (a drag plays the same in blocks of 1 to 4,096 frames, in place at once for a load and
+  from silence, the ramps ended half a second after the knob); the host's transpose in every Play Mode, on held notes,
+  latched keys and the Drone, and at the ends of the keys; and the sequence taking its place from the song's when the
+  transport stops and starts again in the middle of a pattern, in all four directions.
 - `tests/quality.cpp` (0.4.2): `make quality` prints the clicks, the zipper sweeps, the DC, the aliasing table and
   (0.4.4) the top of the band ("Sound quality"), `quality alias Organ Reed` only those models. `make test` runs
-  `quality check`, its 44 limits.
+  `quality check`, its 52 limits.
 - `tests/host.cpp`: the built plug-in loaded from its file and played as hdslaveOS plays it: parameters and their
   texts (Spread's "st" and "%"), no hardware names, state and presets, block sizes 1/37/64/128/4096 alike (and in
   0.4.4 a passage through the folders: Spread moved while a note sounds, Play Mode and Model switches, out to Reed
@@ -902,8 +940,14 @@ devices, only while playing or for 4 seconds after an input: the pages above dra
   page's ways in without Shift+Push (0.4.1): PING past ENV rings the spring and moves no chip; the MENU stop (where
   the wheel stops and turns back, K1–K3 on step 8), Copy and Paste armed for one Push and silent, the next Push an
   audition again, Undo Paste, an empty Undo that does nothing, CANCEL and another page letting go of an armed Push.
-- `tests/fingerprint.cpp`: 156 scenarios hashed to the bit against `tests/fingerprint.txt`; each block-size twin must
-  match its 128-frame scenario. 0.4.6 added five and 0.4.7 ten, each with the previous version's hashes (below).
+  0.4.13: `org.sixteen.transpose/1` (0 to the bit as without the call, a key as the transposed key in Mono and Chord,
+  the sequence and the auditioned steps moved, nothing saved or told to the host); on the SP-16's page, taps that drift
+  (over the neighbour too), the encoders' page shown at every tap on a tab or bank, the two values of an XY drag, and
+  every parameter moved on every tab in every Play Mode, what is drawn again and what is left making the whole page. In
+  the SP-16 build there is no MPC page to test: its tests are left out, and it must not offer one.
+- `tests/fingerprint.cpp`: 161 scenarios hashed to the bit against `tests/fingerprint.txt`; each block-size twin must
+  match its 128-frame scenario. 0.4.13 added five and moved none (`character-drag`, Character dragged up and down on
+  six models, and four block sizes of it). 0.4.6 added five and 0.4.7 ten, each with the previous version's hashes (below).
   0.4.8 added 33 and moved none of the 122 before them, on the MPC build or the SP-16's (against 0.4.7's own ARM
   build): Analog on a resonant phrase; Hot with both filters resonant, the cutoff swept bottom to top and F1's
   Resonance through its top fifth; Digital's Drive on a self-oscillating filter; Hot driven on a low chord; Reso Comp
@@ -936,7 +980,7 @@ devices, only while playing or for 4 seconds after an input: the pages above dra
 builds the ARMv7-A object (`build/Echelon-sp16.clap`, glibc 2.13 symbols) and runs the host tests on it under
 qemu-arm. From 0.4.5 it also builds the same plug-in without its NEON path (`-DECHELON_NO_NEON`, never shipped), from
 0.4.6 one with its NEON paths compiled but none taken (`-DECHELON_NEON_FALLBACK`, as where the FPSCR does not round as
-NEON does), and runs the fingerprint scenarios (155 from 0.4.8) on all of them under qemu-arm as a Cortex-A9: every hash must match.
+NEON does), and runs the fingerprint scenarios (161 from 0.4.13) on all of them under qemu-arm as a Cortex-A9: every hash must match.
 A NEON coefficient off (7/181 for 7/180), the NEON residuals added as 0, or each corner given its neighbour lane's
 residuals each moves 14 of them; the unchanged copy moves none. Each of thirteen builds broken in 0.4.6's paths moves
 at least five: a residual constant off, one of its sums added for subtracted, its stores swapped, Strings' and Drone's
