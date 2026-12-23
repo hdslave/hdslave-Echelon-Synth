@@ -8,7 +8,8 @@ for **0.4.13** on a PLUGIN track.
 
 Unzip the download at the root of the USB stick you start the sampler from. It puts the plug-in at
 `Plugins/Echelon.clap` and this guide in `PluginDocs/hdslave Echelon-docs/`. Then choose **hdslave Echelon** on a
-PLUGIN track. Projects saved with an earlier version open with the same sound.
+PLUGIN track. Projects saved with an earlier version open with the same sound; a Character moved under a sounding note
+glides where it stepped.
 
 ## What the notes play
 
@@ -50,7 +51,7 @@ A rail of tabs at the top, the tab's controls in the middle, and a status row at
 clock and tempo, the oscillators sounding, the output level.
 
 A tap acts when you lift your finger. If the finger drifts a little, the control you pressed still acts, never the one
-beside it. Slide well away before you lift to cancel.
+beside it. Slide off the control and well away before you lift to cancel.
 
 Tap a tab, even the one in view, to bring its page back to the encoders.
 

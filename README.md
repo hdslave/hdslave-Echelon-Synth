@@ -6,8 +6,10 @@
 
 **Development 0.4.13** glides Character, so dragging the SP-16's XY field no longer crackles in Grain and Noise or
 steps the other models; shows Spread and Character while you drag; keeps a tap on the control your finger went down
-on when it drifts; and follows the SP-16 track's transpose in Sequence, where a key picks a step. Presets and saved
-projects sound as before. [SP-16 guide](docs/control-guides/sp16/README.md).
+on when it drifts; and follows the SP-16 track's transpose in Sequence, where a key picks a step. A held note
+whose Env Mode moves from AR to AD decays; it could sound until another note came. Presets and saved projects sound as
+before, except that a Character moved under a sounding note now glides (10 ms) where it stepped.
+[SP-16 guide](docs/control-guides/sp16/README.md).
 
 **Development 0.4.12** (not yet run on the MPC) fixes the filters running away to silence with Filter Drive and a
 Resonance both near 100 %, brings the Mono stack back to its full level at Spread 0 after a chord, a moved Spread or
@@ -278,7 +280,8 @@ preview can play: outside Sequence, on its own clock, or while the song runs it)
 **REL DRONE**; the tab's task area; a status row (the page, the step in edit and
 SHIFT's two encoders, the clock and tempo, the slots sounding, the output, the Drone). A tap acts on what the finger
 went down on when it lets go there, or (0.4.13) within 25 pixels of where it went down: a finger's place drifts during
-a tap, and near an edge the tap was lost. The control beside it never acts; sliding further away cancels.
+a tap, and near an edge the tap was lost. The control beside it never acts; sliding off the
+control and further away cancels.
 
 | Tab | Touch | SELECT turn / push | E1–E6 (SHIFT + E1, E2) |
 |---|---|---|---|

@@ -1819,6 +1819,35 @@ void testFolderKernels()
     check (worstStop < -90.0, "the half-band filter holds 28-47.5 kHz down, every 500 Hz (worst %.1f dB, at %.0f Hz)", worstStop, worstStopHz);
 }
 
+// Env Mode moved to Attack/Decay while a key holds the note: it decays, as every Attack/Decay note does, and its note-off
+// leaves nothing sounding (it stayed at full level until another note or a panic, before 0.4.13).
+void testHeldIntoDecay()
+{
+    testName = "held into decay";
+    for (bool chord : { false, true })
+        for (bool load : { false, true })
+        {
+            Run r;
+            r.engine.set (ParamId::playMode, chord ? 1.0f : 0.0f);
+            r.engine.set (ParamId::envMode, 1.0f);
+            r.engine.set (ParamId::decayRelease, 0.2f);
+            r.engine.set (ParamId::springMix, 0.0f);
+            r.engine.settle();
+            r.engine.noteOn (60, 0.9f);
+            r.play (24000);
+            const float held = r.peak (r.now() - 4800);
+            r.engine.set (ParamId::envMode, 0.0f);
+            if (load)
+                r.engine.recalled(), r.engine.settle();
+            r.play (4800);
+            r.engine.noteOff (60);
+            r.play (96000);
+            const float after = r.peak (r.now() - 4800);
+            check (held > 0.02f && after < 1.0e-4f, "%s%s: it decays (%g held, %g two seconds after its note-off)", chord ? "Chord" : "Mono",
+                   load ? ", loaded" : "", (double) held, (double) after);
+        }
+}
+
 // Character's knob glides (0.4.13): the same wherever the blocks fall, at once where nothing is heard to step (a load, a
 // reset, from rest), and the short delay ramps from sample to sample only while the knob moves it.
 void testCharacterGlide()
@@ -1924,6 +1953,25 @@ void testCharacterGlide()
         const float still = step (false), moved = step (true);
         check (moved < 1.5f * still, "Grain: a Character move makes no jump (largest step %.5f, %.5f with the knob still)", (double) moved, (double) still);
     }
+    // At every sample rate the knob arrives and the ramp ends: at the high ones the last steps are too small to move the
+    // float, short of the distance the glide snaps at.
+    for (double rate : { 44100.0, 48000.0, 88200.0, 96000.0, 192000.0 })
+    {
+        Run r (rate);
+        r.engine.set (ParamId::model, 6.0f);
+        r.engine.settle();
+        r.engine.noteOn (60, 0.9f);
+        r.play (4800);
+        int arrived = 0;
+        for (int move = 0; move < 12; ++move)
+        {
+            const float to = 0.07f + 0.079f * (float) ((move * 7) % 12);
+            r.engine.set (ParamId::character, to);
+            r.play ((uint32_t) rate);
+            arrived += r.engine.characterKnobNow() == to && ! r.engine.shortDelayRamping();
+        }
+        check (arrived == 12, "%.0f Hz: a moved knob arrives and the ramp ends (%d of 12)", rate, arrived);
+    }
 }
 
 // The host's track transpose (0.4.13, sp16plugins SPEC 4.10): added to what starts from then on, never to what sounds.
@@ -2024,6 +2072,22 @@ void testTranspose()
         check (std::fabs (cents (latched (7, 0, 2.0f), 440.0)) < 2.0, "and follows its Step Pitch from there (%.2f Hz)", latched (7, 0, 2.0f));
     }
     {
+        // A key whose transpose ran past the ends of the keys is still the key that was played, for the latch and its choke.
+        Run r;
+        r.engine.set (ParamId::envMode, 2.0f);
+        r.engine.setTranspose (24);
+        r.engine.noteOn (110, 0.9f);
+        r.engine.noteOff (110);
+        r.play (4800);
+        r.engine.droneRelease();
+        r.play (4800);
+        r.engine.setTranspose (0);
+        r.engine.droneLatch();
+        check (r.engine.dronePitch() == 110.0f, "a latch of a key past the ends, 24 up (%.1f)", (double) r.engine.dronePitch());
+        r.engine.choke (110);
+        check (! r.engine.droneLatched(), "and its choke ends it");
+    }
+    {
         // The page's Drone latch takes the last key as it was played, and the transpose as it is now.
         Run r;
         r.engine.setTranspose (4);
@@ -2111,6 +2175,7 @@ int main (int argc, char**)
     testSwitchReview();
     testFolderKernels();
     testCharacterGlide();
+    testHeldIntoDecay();
     testTranspose();
     testResume();
     if (argc > 1)

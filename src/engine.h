@@ -494,7 +494,8 @@ public:
     {
         if (! droneMode() || drone == DroneState::latched)
             return;
-        const int key = haveNote ? (int) lastNote - lastShift : initRootNote; // as it was played, before its transpose
+        const int key = haveNote ? (int) lastPlayed : initRootNote; // as it was played, before its transpose
+        lastPlayed = (float) key;
         latchDrone ({ key }, shifted ((float) key, transpose), 1.0f);
     }
     void springPing()
@@ -508,14 +509,17 @@ public:
     {
         if (g == Gate::rest)
             return;
+        const float played = note;
         note = shifted (note, transpose);
         ++triggerCount;
         const bool voice = g == Gate::voice || g == Gate::both, perc = g == Gate::perc || g == Gate::both;
+        if (voice)
+            lastPlayed = played;
         if (voice && drone == DroneState::armed)
             latchDrone ({}, note, velocity, false); // the sequencer latches without a key to choke
         else if (voice)
         {
-            pitchTarget = lastNote = note, lastShift = transpose, haveNote = true;
+            pitchTarget = lastNote = note, haveNote = true;
             if (drone == DroneState::latched)
                 droneNote = {}; // the latch moves to the step's pitch, as for a new note
             triggerEnv (velocity);
@@ -735,7 +739,8 @@ private:
     // Notes and gates.
     HeldNote monoNotes[monoStackSize] {};
     int monoCount = 0;
-    int transpose = 0, lastShift = 0; // the host's now, and the one the last note started with
+    int transpose = 0;                       // the host's now
+    float lastPlayed = (float) initRootNote; // the last note as it was played, before its transpose (lastNote is held to the keys)
     float pitchTarget = (float) initRootNote, pitchNow = (float) initRootNote, lastNote = (float) initRootNote;
     bool haveNote = false;
     DroneState drone = DroneState::off;
@@ -1103,6 +1108,8 @@ private:
             envStage = holdStage == Stage::choke ? Stage::choke : envMode() == EnvMode::ar && gate ? Stage::hold : Stage::release;
             holdLevel = 0.0f, holdStage = Stage::idle;
         }
+        else if (envMode() == EnvMode::ad && envStage == Stage::hold)
+            envStage = Stage::decay; // Attack/Decay holds nothing, and its note-off would not release it (0.4.13)
         if (isDrone)
             armDrone();
     }
@@ -1159,7 +1166,8 @@ private:
         if (characterNow != target)
         {
             const float next = characterNow + (target - characterNow) * smoothCoef;
-            characterNow = std::fabs (target - next) < 1.0e-6f ? target : next;
+            // It has arrived too where a step is too small to move the float (at 88.2 kHz and up, short of the 1e-6).
+            characterNow = std::fabs (target - next) < 1.0e-6f || next == characterNow ? target : next;
             characterRampTicks = characterRampTop;
         }
         else if (characterRampTicks > 0)
@@ -1307,8 +1315,8 @@ private:
             --monoCount;
         }
         HeldNote& held = monoNotes[monoCount++];
-        static_cast<NoteAddress&> (held) = address, held.shift = lastShift = transpose;
-        lastNote = pitch, haveNote = true;
+        static_cast<NoteAddress&> (held) = address, held.shift = transpose;
+        lastNote = pitch, lastPlayed = playedPitch (address.key), haveNote = true;
         const bool voice = g != Gate::perc, perc = g != Gate::voice;
         if (drone == DroneState::latched)
         {
@@ -1344,9 +1352,10 @@ private:
     float pitchOfHeld()
     {
         const HeldNote& held = monoNotes[monoCount - 1];
-        lastShift = held.shift;
-        return shifted (sequenceMode() ? auditionPitch (held.key) : (float) held.key, held.shift);
+        lastPlayed = playedPitch (held.key);
+        return shifted (lastPlayed, held.shift);
     }
+    float playedPitch (int key) const { return sequenceMode() ? auditionPitch (key) : (float) key; }
     float auditionPitch (int key) const
     {
         const PadKey pad = padOf (key);
@@ -1373,7 +1382,6 @@ private:
             const NoteAddress address = monoNotes[monoCount - 1];
             const float pitch = pitchOfHeld();
             latchDrone (address, pitch, envPeak > 0.2f ? (envPeak - 0.2f) / 0.8f : 1.0f);
-            lastShift = monoNotes[monoCount - 1].shift; // the key's own, not the host's now
         }
     }
 
@@ -1383,7 +1391,7 @@ private:
     {
         drone = DroneState::latched;
         droneNote = address;
-        pitchTarget = lastNote = pitch, lastShift = transpose, haveNote = true;
+        pitchTarget = lastNote = pitch, haveNote = true; // (each caller sets lastPlayed)
         const float peak = velocityGain (velocity);
         triggerEnv (velocity); // before the hold starts: it asks whether the oscillators were silent
         holdPeak = holdStage == Stage::attack ? std::max (holdPeak, peak) : peak;
@@ -1456,7 +1464,7 @@ private:
         const bool firstHeld = ! heldBesides (use);
         // (Under another transpose the same key is another pitch: it fades over to it as a stolen slot does.)
         const bool sameNote = s.owner == owner && s.address == address && s.plate == plate && s.shift == transpose;
-        s.owner = owner, s.address = address, s.plate = plate, s.note = note, s.shift = lastShift = transpose;
+        s.owner = owner, s.address = address, s.plate = plate, s.note = note, s.shift = transpose;
         s.held = true;
         s.age = ++slotAge;
         if (sameNote)
@@ -1474,7 +1482,7 @@ private:
             else
                 restartDue |= (uint8_t) (1u << index); // the Mono stack still plays this slot while it fades out
         }
-        lastNote = note, haveNote = true;
+        lastNote = note, lastPlayed = owner == Owner::plate ? platePitch (plate) : (float) address.key, haveNote = true;
         if (firstHeld)
             for (auto& other : slot)
                 if (&other != use && other.owner != Owner::none && ! other.held && other.ramp != Ramp::choke)
