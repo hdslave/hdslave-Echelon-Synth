@@ -963,3 +963,6 @@ tree): only the new code's decisions differ, but two old ones, both shown to mov
 
 The MPC build goes to `Melodee/Plugins/hdslave/hdslave Echelon.clap` on the card, and the
 SP-16 build (`build/Echelon-sp16.clap`) to `Plugins/` at the root of DriftOS's stick.
+
+Copy `assets/picker.png` beside it as `hdslave Echelon.png`: hdslaveOS 1.1 shows it in the Plug-ins picker. Other hosts
+ignore it.
