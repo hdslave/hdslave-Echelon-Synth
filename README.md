@@ -443,7 +443,7 @@ loudness). Chip Sequence's Output is 0.85 (the others' 0.6–0.62): at 0.6 it pl
 ## Sound quality (measured, 0.4.2 to 0.4.4, 0.4.8 and 0.4.13)
 
 Nothing here was judged by ear. `make quality` (`tests/quality.cpp`) measures what an ear tends to catch first,
-and `make test` runs `quality check`: 52 limits (0.4.8 added 11, "Filter Style" below, and 0.4.13 eight, "Character"
+and `make test` runs `quality check`: 53 limits (0.4.8 added 11, "Filter Style" below, and 0.4.13 nine, "Character"
 below, all of which 0.4.11 fails). 0.4.1 fails each of the first 23, and 0.4.3 ten of 0.4.4's: the nine
 new on aliasing and the top of the band, and Drone's at Spread 1 tightened (the tenth new one, a state loaded while a
 note sounds, it passes).
@@ -617,7 +617,10 @@ the folds' and Chiptune's own highs at the value reached are as loud as anything
 no limit is set for them.
 
 With the knob still, every model plays as before, to the bit, and the 156 fingerprint scenarios from before have not
-moved. A move that comes with a note after silence is in place for the note, as before.
+moved. A move that comes with a note after silence is in place for the note, as before. In Grain and Noise so is the
+short delay then: it starts empty. It had kept the last note's sound and read it from another place, a click a delay
+after every note of a pattern while Character was dragged between them (Grain, Attack 0: 5.3 dB over the note's own peak
+over 4 kHz, −16.7 dB now, the note's own onset).
 
 ### Filter Style, Filter Drive and Reso Comp (0.4.8)
 
@@ -914,12 +917,13 @@ devices, only while playing or for 4 seconds after an input: the pages above dra
   lowers it 11–13 dB at the same pitch; the runaway's bound
   and its limiter hold with Reso Comp at 100 % (Digital, and Hot driven), its level within 4.5 dB of its own.
   0.4.13: Character's glide (a drag plays the same in blocks of 1 to 4,096 frames, in place at once for a load and
-  from silence, the ramps ended half a second after the knob); the host's transpose in every Play Mode, on held notes,
-  latched keys and the Drone, and at the ends of the keys; and the sequence taking its place from the song's when the
-  transport stops and starts again in the middle of a pattern, in all four directions.
+  from silence, the ramps ended half a second after the knob, no click in the next note after a move in a rest); the
+  host's transpose in every Play Mode, on held notes, latched keys and the Drone, and at the ends of the keys; and the
+  sequence taking its place from the song's when the transport stops and starts again in the middle of a pattern, in
+  all four directions.
 - `tests/quality.cpp` (0.4.2): `make quality` prints the clicks, the zipper sweeps, the DC, the aliasing table and
   (0.4.4) the top of the band ("Sound quality"), `quality alias Organ Reed` only those models. `make test` runs
-  `quality check`, its 52 limits.
+  `quality check`, its 53 limits.
 - `tests/host.cpp`: the built plug-in loaded from its file and played as hdslaveOS plays it: parameters and their
   texts (Spread's "st" and "%"), no hardware names, state and presets, block sizes 1/37/64/128/4096 alike (and in
   0.4.4 a passage through the folders: Spread moved while a note sounds, Play Mode and Model switches, out to Reed
