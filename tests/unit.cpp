@@ -1953,6 +1953,48 @@ void testCharacterGlide()
         const float still = step (false), moved = step (true);
         check (moved < 1.5f * still, "Grain: a Character move makes no jump (largest step %.5f, %.5f with the knob still)", (double) moved, (double) still);
     }
+    // Character moved after a note has ended: the next one starts with the short delay empty and its time in place, not
+    // with the last sound read from another place (a click a delay after every note of a pattern, while it was dragged).
+    for (bool chord : { false, true })
+    {
+        auto next = [&] (float from, float to, uint32_t block) {
+            Run r;
+            r.engine.set (ParamId::model, 6.0f);
+            r.engine.set (ParamId::playMode, chord ? 1.0f : 0.0f);
+            r.engine.set (ParamId::envMode, 1.0f);
+            r.engine.set (ParamId::spread, 0.0f);
+            r.engine.set (ParamId::springMix, 0.0f);
+            r.engine.set (ParamId::decayRelease, 0.1f);
+            r.engine.set (ParamId::character, from);
+            r.engine.settle();
+            r.engine.noteOn (60, 0.9f);
+            r.play (4801);
+            r.engine.noteOff (60);
+            r.play (24000);
+            check (r.engine.voiceEnded(), "the first note has ended");
+            r.engine.set (ParamId::character, to);
+            r.play (2400);
+            const size_t start = r.now();
+            r.engine.noteOn (60, 0.9f);
+            for (uint32_t at = 0; at < 4800; at += block)
+                r.play (std::min (block, 4800 - at));
+            return std::vector<float> (r.left.begin() + (long) start, r.left.end());
+        };
+        auto bend = [] (const std::vector<float>& x) { // its sharpest corner: the largest second difference
+            float most = 0.0f;
+            for (size_t i = 2; i < x.size(); ++i)
+                most = std::max (most, std::fabs (x[i] - 2.0f * x[i - 1] + x[i - 2]));
+            return most;
+        };
+        const float still = bend (next (0.5f, 0.5f, 4800));
+        for (float from : { 0.0f, 0.3f, 0.9f })
+        {
+            const auto moved = next (from, 0.5f, 4800);
+            check (bend (moved) < 3.0f * still, "Grain, %s: Character moved from %.1f between notes makes no click (%.5f, %.5f unmoved)",
+                   chord ? "Chord" : "Mono", (double) from, (double) bend (moved), (double) still);
+            check (next (from, 0.5f, 37) == moved, "and the note is the same in blocks of 37");
+        }
+    }
     // At every sample rate the knob arrives and the ramp ends: at the high ones the last steps are too small to move the
     // float, short of the distance the glide snaps at.
     for (double rate : { 44100.0, 48000.0, 88200.0, 96000.0, 192000.0 })

@@ -334,7 +334,7 @@ std::vector<Case> clickCases()
           { on (0.0, 48), set (0.5, ParamId::character, 0.0f) } },
         { "Character 0.3 to 0.9 at once, Grain", { { ParamId::model, 6.0f }, { ParamId::character, 0.3f } },
           { on (0.0, 48), set (0.5, ParamId::character, 0.9f) } },
-        { "  (Grain at Character 0.9 after a rest: its onset)", { { ParamId::model, 6.0f } }, { on (0.0, 48), off (0.1, 48), set (0.5, ParamId::character, 0.9f), on (0.5, 48) } },
+        { "Character to 0.9 after a rest, with a note, Grain", { { ParamId::model, 6.0f } }, { on (0.0, 48), off (0.1, 48), set (0.5, ParamId::character, 0.9f), on (0.5, 48) } },
         { "  (Noise, Character 1 from the start: its own highs)", { { ParamId::model, 7.0f }, { ParamId::character, 1.0f } }, { on (0.0, 48) } },
         { "Character 0 to 1 at once, Noise", { { ParamId::model, 7.0f } }, { on (0.0, 48), set (0.5, ParamId::character, 1.0f) } },
         { "  (Organ, Character 1 from the start: its own highs)", { { ParamId::character, 1.0f } }, { on (0.0, 48) } },
@@ -533,6 +533,7 @@ int check()
     click ("Character 0 to 1 at once, Grain", -50.0);
     click ("Character 1 to 0 at once, Grain", -50.0);
     click ("Character 0.3 to 0.9 at once, Grain", -50.0);
+    click ("Character to 0.9 after a rest, with a note, Grain", -14.0); // 5.3 with the last sound left in the short delay
     click ("Character 0 to 1 at once, Metal", -40.0); // under what the FM's own top sounds there
     auto swept = [&] (const char* name, double limit) {
         for (const auto& s : sweeps)

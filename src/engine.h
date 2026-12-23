@@ -193,6 +193,7 @@ public:
         cornerLow = cornerLowHz / rate, cornerHigh = cornerHighHz / rate, cornerScale = 1.0f / (cornerHigh - cornerLow);
         topStep = 1.0f / std::max (1.0f, topRampSeconds * rate);
         characterRampTop = (int) (characterRampSeconds * rate) / tickFrames;
+        combHoldStep = 1.0f / std::max (1.0f, switchSeconds * rate);
         for (int s = 0; s < slotCount; ++s) // Grain's window rates: the sample rate's alone
             grainInc[s] = (float) ((double) grainLowHz * std::pow ((double) grainRateStep, (double) s) / rate);
         frameNow = 0;
@@ -294,6 +295,7 @@ public:
             slot[s] = Slot {}, restartSlot (s);
         modPhase = 0.0f;
         std::memset (comb, 0, sizeof (comb));
+        combCharacter = -1.0f, combHold = 0.0f;
         thumpPhase = 0.0f;
         percHp = percNoisePrev = 0.0f;
         percNoise = dsp::Noise {};
@@ -813,6 +815,9 @@ private:
     // start this tick.
     float combDelayFrom = 0.0f, combMixFrom = 0.0f, fmFrom = 0.0f;
     int characterRampTicks = 0, characterRampTop = 1500;
+    // Character's knob as the short delay last played (-1: nothing in it), and what still holds the oscillators back from
+    // it after restartShortDelay, from 1 to 0.
+    float combCharacter = -1.0f, combHold = 0.0f, combHoldStep = 0.01f;
     float oscNorm = 1.0f / slotCount, chordNormNow = chordLevel;
     float slotAttackStep = 0.0f, stealStep = 0.0f;
     bool oscRestTick = false;
@@ -1158,12 +1163,8 @@ private:
     {
         const float target = knob[ParamId::character];
         if (atOnce)
-        {
-            characterNow = target;
-            characterRampTicks = 0;
-            return;
-        }
-        if (characterNow != target)
+            characterNow = target, characterRampTicks = 0;
+        else if (characterNow != target)
         {
             const float next = characterNow + (target - characterNow) * smoothCoef;
             // It has arrived too where a step is too small to move the float (at 88.2 kHz and up, short of the 1e-6).
@@ -1173,6 +1174,20 @@ private:
         else if (characterRampTicks > 0)
             characterRampTicks = combDelayFrom == combDelayNow && combMixFrom == combMix ? 0 : characterRampTicks - 1;
         combDelayFrom = combDelayNow, combMixFrom = combMix, fmFrom = fmIndex; // where the tick just ended left them
+        if (! oscRestTick && ! gatherDue && (built == Model::noise || built == Model::grain))
+            combCharacter = characterNow;
+    }
+    // The short delay stands still with the oscillators where the voice has ended. A Character moved since then finds the
+    // old sound in it, read from another place and fed back differently: a step where the note starts, repeated a delay
+    // later (a click with every note of a pattern while Character was dragged). So a note that starts the oscillators
+    // again after such a move starts with an empty delay, its time in place, and the oscillators come into it over
+    // switchSeconds, or their first sample would be the step.
+    __attribute__ ((noinline)) void restartShortDelay()
+    {
+        std::memset (comb, 0, sizeof (comb));
+        combDelayFrom = combDelayNow = combDelayTarget();
+        combMixFrom = std::min (1.0f, character() * 5.0f);
+        combCharacter = characterNow, combHold = 1.0f;
     }
     // At a control tick: the switch is done at once if the voice has ended, else the new model starts here, faded in.
     __attribute__ ((noinline)) void tickSwitch()
@@ -1191,6 +1206,7 @@ private:
             built = next;
             // Nothing of the last model carries over: the short delay's history and the folder's memory start clean.
             std::memset (comb, 0, sizeof (comb));
+            combCharacter = -1.0f, combHold = 0.0f;
             for (int s = 0; s < slotCount; ++s)
                 foldPrevU[s] = foldPrevF[s] = foldPrevX[s] = 0.0f, foldCarryAt[s] = -1;
         }
@@ -2021,6 +2037,8 @@ private:
             spreadNow = knob[ParamId::spread], characterNow = knob[ParamId::character], characterRampTicks = 0;
         if (gatherDue && ! chordBuilt)
             gatherUnison();
+        if (gatherDue && combCharacter >= 0.0f && combCharacter != characterNow)
+            restartShortDelay();
         gatherDue = false;
         const float env = envLevel, lfo = lfoSlewed;
         const float pitchMod = tuneNow + bend + knob[ParamId::lfoToPitch] * lfoToPitchSemitones * lfo;
@@ -2316,7 +2334,7 @@ private:
             down.run (twice, out, n);
         if (built == Model::noise || built == Model::grain)
         {
-            if (characterRampTicks > 0)
+            if (characterRampTicks > 0 || combHold > 0.0f)
                 shortDelayRamped (out, n);
             else
                 shortDelay (out, n);
@@ -3400,6 +3418,7 @@ private:
         const float to = combDelayNow < 1.0f ? 1.0f : combDelayNow > top ? top : combDelayNow;
         const float step = (to - from) * (1.0f / (float) tickFrames), mixStep = (combMix - combMixFrom) * (1.0f / (float) tickFrames);
         const int into = (int) (frameNow % tickFrames) + 1;
+        float hold = combHold; // (0 but after restartShortDelay)
         for (uint32_t i = 0; i < n; ++i)
         {
             const float at = (float) (into + (int) i);
@@ -3409,10 +3428,12 @@ private:
             const int a = (combWrite - whole) & (combSize - 1), b = (a - 1) & (combSize - 1);
             const float delayed = comb[a] + (comb[b] - comb[a]) * frac;
             const float y = x[i] + 0.78f * delayed;
-            comb[combWrite] = y;
+            comb[combWrite] = y - hold * x[i];
+            hold = hold > combHoldStep ? hold - combHoldStep : 0.0f;
             combWrite = (combWrite + 1) & (combSize - 1);
             x[i] = x[i] + mix * (0.4f * y - x[i]);
         }
+        combHold = hold;
     }
 
     // The envelope's next level.
