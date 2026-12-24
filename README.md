@@ -1050,8 +1050,8 @@ SP-16 build (`build/Echelon-sp16.clap`) to `Plugins/` at the root of DriftOS's s
 
 The SP-16 build (`make sp16`, `-DECHELON_SP16`) leaves out what only an MPC host uses: the MPC page, its host
 extensions and the pad map. `tools/package-sp16.sh <sp16plugins checkout>` makes its release ZIP,
-`build/Echelon-<version>-SP-16.zip`: the plug-in, the [SP-16 guide](docs/control-guides/sp16/README.md) and the
-licences of what is in it.
+`build/Echelon-<version>-SP-16.zip`, whose contents are dragged into `Plugins/`: `Echelon.clap`, and in `Echelon/docs/`
+the [SP-16 guide](docs/control-guides/sp16/README.md) and the licences of what is in it.
 
 Copy `assets/picker.png` beside it as `hdslave Echelon.png`: hdslaveOS 1.1 shows it in the Plug-ins picker. Other hosts
 ignore it.

@@ -1,6 +1,7 @@
 #!/bin/sh
 # Makes the SP-16 release ZIP (sp16plugins SPEC 2.5): the plug-in, its SP-16 guide and the licences of what is in it,
-# with nothing for the MPC Sample. The ZIP is named after the version the plug-in was built with:
+# with nothing for the MPC Sample. Its contents are dragged into the stick's Plugins folder. The ZIP is named after the
+# version the plug-in was built with:
 #   tools/package-sp16.sh <sp16plugins checkout> [BUILT .clap [OUTPUT FOLDER]]
 # writes build/Echelon-<version>-SP-16.zip from build/Echelon-sp16.clap (make sp16).
 set -eu
@@ -42,4 +43,4 @@ cp "$repo"/licenses/*.txt "$stage/docs/licenses/"
 cp "$repo/LICENSE.txt" "$stage/docs/licenses/LICENSE-hdslave-plugin.txt"
 cp "$repo/third_party/clap/LICENSE" "$stage/docs/licenses/MIT-CLAP.txt"
 
-sh "$1/template/package.sh" --name "hdslave Echelon" "$stage/Echelon.clap" "$stage/docs" "$out/Echelon-$version-SP-16.zip"
+sh "$1/template/package.sh" "$stage/Echelon.clap" "$stage/docs" "$out/Echelon-$version-SP-16.zip"

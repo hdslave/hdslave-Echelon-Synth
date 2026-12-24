@@ -6,10 +6,11 @@ for **0.4.13** on a PLUGIN track.
 
 ## Install
 
-Unzip the download at the root of the USB stick you start the sampler from. It puts the plug-in at
-`Plugins/Echelon.clap` and this guide in `PluginDocs/hdslave Echelon-docs/`. Then choose **hdslave Echelon** on a
-PLUGIN track. Projects saved with an earlier version open with the same sound; a Character moved under a sounding note
-glides where it stepped.
+Unzip the download on your computer. On the USB stick you start DriftOS from, open the `Plugins` folder (make it at the
+root of the stick if there is none) and drag `Echelon.clap` and the `Echelon` folder into it. If the computer asks,
+replace the older copies of these two. This guide and the licences are in `Echelon/docs/`; the older
+`PluginDocs/hdslave Echelon-docs/` can be deleted. Then choose **hdslave Echelon** on a PLUGIN track. Projects saved
+with an earlier version open with the same sound; a Character moved under a sounding note glides where it stepped.
 
 ## What the notes play
 
