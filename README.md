@@ -1,18 +1,18 @@
 # hdslave Echelon
 
-**Downloads** · [SP-16 0.4.10](https://github.com/hdslave/hdslave-Echelon-Synth/releases/download/sp16-v0.4.10/Echelon-0.4.10-SP-16.zip) · [MPC Sample 0.4.10](https://github.com/hdslave/hdslave-Echelon-Synth/releases/download/v0.4.10/hdslave-Echelon-MPC-Sample-v0.4.10.zip)
+**Downloads** · [SP-16 0.4.10](https://github.com/hdslave/hdslave-Echelon-Synth/releases/download/sp16-v0.4.10/Echelon-0.4.10-SP-16.zip) · [MPC Sample 0.4.13](https://github.com/hdslave/hdslave-Echelon-Synth/releases/download/v0.4.13/hdslave-Echelon-MPC-Sample-v0.4.13.zip)
 
 **Current release 0.4.10**. Wire Strike adds a sustained metallic FM hit.
 
-**Development 0.4.13** glides Character, so dragging the SP-16's XY field no longer crackles in Grain and Noise or
+**0.4.13** glides Character, so dragging the SP-16's XY field no longer crackles in Grain and Noise or
 steps the other models; shows Spread and Character while you drag; keeps a tap on the control your finger went down
 on when it drifts; and follows the SP-16 track's transpose in Sequence, where a key picks a step. A held note
 whose Env Mode moves from AR to AD decays; it could sound until another note came. Presets and saved projects sound as
 before, except that a Character moved under a sounding note now glides (10 ms) where it stepped.
 [SP-16 guide](docs/control-guides/sp16/README.md).
 
-**Development 0.4.12** (not yet run on the MPC) fixes the filters running away to silence with Filter Drive and a
-Resonance both near 100 %, brings the Mono stack back to its full level at Spread 0 after a chord, a moved Spread or
+**0.4.12** (not yet run on the MPC) fixes the filters running away to silence with Filter Drive and a
+Resonance both high, brings the Mono stack back to its full level at Spread 0 after a chord, a moved Spread or
 another preset (it stayed 5 to 13 dB quieter until the project was opened again; the full level comes back at the first
 note or step that starts once the oscillators' last note has ended, so a held note, or a pattern whose release runs into
 its next step, stays quieter until then), keeps the host's knob on its own
@@ -20,7 +20,7 @@ value when a pot and the page move one parameter at once, plays a note whose vel
 silenced the instrument for good), and has the page's SHIFT hints name what hdslaveOS passes on.
 No preset or fingerprint scenario changed. It also has a picture for hdslaveOS's plug-in picker.
 
-**Development 0.4.11** tracks overlapping notes by their CLAP note IDs. Releasing one note leaves
+**0.4.11** tracks overlapping notes by their CLAP note IDs. Releasing one note leaves
 other held notes of the same pitch sounding.
 
 > **Work in progress: Phase 3's two pages are built.** 0.4.0 added the MPC Sample's page and the SP-16's to 0.3.0's
