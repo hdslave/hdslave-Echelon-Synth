@@ -12,8 +12,13 @@
 #include <cstring>
 #include <strings.h>
 
+#define ECHELON_SP16_VERSION "0.4.14"
 #ifndef ECHELON_VERSION
+#ifdef ECHELON_SP16
+#define ECHELON_VERSION ECHELON_SP16_VERSION
+#else
 #define ECHELON_VERSION "0.4.13"
+#endif
 #endif
 
 namespace echelon

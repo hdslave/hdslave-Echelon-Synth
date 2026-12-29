@@ -716,11 +716,19 @@ bool pluginInit (const clap_plugin* plugin)
     return true;
 }
 
+// Keep the engine's hot lines apart from the spring and filter constants.
+// Creation and destruction must request the same alignment.
+#ifdef ECHELON_SP16
+constexpr auto pluginAlignment = std::align_val_t (4096);
+#else
+constexpr auto pluginAlignment = std::align_val_t (64);
+#endif
+
 void pluginDestroy (const clap_plugin* plugin)
 {
     auto* p = &of (plugin);
     p->~Plugin();
-    ::operator delete (p, std::align_val_t (64));
+    ::operator delete (p, pluginAlignment);
 }
 
 bool pluginActivate (const clap_plugin* plugin, double rate, uint32_t, uint32_t maxFrames)
@@ -822,10 +830,30 @@ void playPresses (Plugin& p, int64_t blockStart, uint32_t bits, int64_t pressed,
 void publish (Plugin& p, const float* left, const float* right, uint32_t frames, bool hostPlaying, double bpm)
 {
     float peak = 0.0f;
-    for (uint32_t i = 0; i < frames; ++i)
+    uint32_t start = 0;
+#if ECHELON_NEON32
+    if (frames >= 4 && dsp::neon::roundsAsScalar())
+    {
+        // IEEE magnitudes compare as unsigned integers. A NaN sorts above
+        // infinity, so only a block containing one needs the scalar rescan.
+        uint32x4_t lanes = vdupq_n_u32 (0);
+        const uint32_t end = frames & ~3u;
+        for (uint32_t i = 0; i < end; i += 4)
+        {
+            lanes = vmaxq_u32 (lanes, vreinterpretq_u32_f32 (vabsq_f32 (vld1q_f32 (left + i))));
+            if (right != nullptr)
+                lanes = vmaxq_u32 (lanes, vreinterpretq_u32_f32 (vabsq_f32 (vld1q_f32 (right + i))));
+        }
+        const uint32x2_t pair = vmax_u32 (vget_low_u32 (lanes), vget_high_u32 (lanes));
+        const uint32x2_t high = vpmax_u32 (pair, pair);
+        if (vget_lane_u32 (high, 0) <= 0x7f800000u)
+            peak = vget_lane_f32 (vreinterpret_f32_u32 (high), 0), start = end;
+    }
+#endif
+    for (uint32_t i = start; i < frames; ++i)
         peak = std::max (peak, std::fabs (left[i]));
     if (right != nullptr)
-        for (uint32_t i = 0; i < frames; ++i)
+        for (uint32_t i = start; i < frames; ++i)
             peak = std::max (peak, std::fabs (right[i]));
     const float fall = std::max (0.0f, 1.0f - (float) frames / (0.25f * p.engine.sampleRate()));
     p.level = std::max (std::min (peak, 1.0f), p.level * fall);
@@ -1380,7 +1408,7 @@ const clap_plugin* factoryCreate (const clap_plugin_factory*, const clap_host* h
 {
     if (host == nullptr || id == nullptr || ! clap_version_is_compatible (host->clap_version) || std::strcmp (id, descriptor.id) != 0)
         return nullptr;
-    void* memory = ::operator new (sizeof (Plugin), std::align_val_t (64), std::nothrow);
+    void* memory = ::operator new (sizeof (Plugin), pluginAlignment, std::nothrow);
     if (memory == nullptr)
         return nullptr;
     auto* p = new (memory) Plugin();

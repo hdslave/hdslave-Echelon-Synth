@@ -5,6 +5,7 @@
 #pragma once
 
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 
@@ -23,10 +24,16 @@
 // inlined elsewhere, dsp::exp2 in the cutoffs among them, and with -ffp-contract=fast the bits of 0.4.7's sound.
 #define ECHELON_APART __attribute__ ((noinline))
 
+// Keep the ARMv7 tick, oscillator and spring code close together.
+// The numeric prefixes set the linker order for the driven mix, spring and
+// oscillators. Moving one section can put hot code and constants back in
+// contention. Recheck Drone, resonance sweeps and short bursts together.
 #if ECHELON_NEON32
 #define ECHELON_NEON32_INLINE __attribute__ ((always_inline))
+#define ECHELON_AUDIO_SECTION(tag) __attribute__ ((section (".text.sorted.echelon." #tag)))
 #else
 #define ECHELON_NEON32_INLINE
+#define ECHELON_AUDIO_SECTION(tag)
 #endif
 
 namespace echelon::dsp
@@ -208,6 +215,8 @@ inline void blep6Six (float y, float* out)
     out[0] = -outer (y), out[1] = -middle (1.0f + u), out[2] = -inner (u);
     out[3] = inner (y), out[4] = middle (1.0f + y), out[5] = outer (u);
 }
+// Ahead evaluates just the two points needed before the segment ends.
+template <bool Ahead = false>
 inline void blamp6Six (float y, float* out)
 {
     const float u = 1.0f - y;
@@ -216,9 +225,14 @@ inline void blamp6Six (float y, float* out)
         return 47.0f / 240.0f + a * (-37.0f / 48.0f + a * (23.0f / 24.0f + a * (-13.0f / 24.0f + a * (7.0f / 48.0f + a * (-11.0f / 720.0f)))));
     };
     auto outer = [] (float t) { const float t2 = t * t; return t2 * t2 * t * (-1.0f / 720.0f); };
-    out[0] = outer (y), out[1] = middle (1.0f + u), out[2] = inner (u);
-    out[3] = inner (y), out[4] = middle (1.0f + y), out[5] = outer (u);
+    out[0] = outer (y), out[1] = middle (1.0f + u);
+    if constexpr (! Ahead)
+    {
+        out[2] = inner (u);
+        out[3] = inner (y), out[4] = middle (1.0f + y), out[5] = outer (u);
+    }
 }
+template <bool Ahead = false>
 inline void blamp6CurveSix (float y, float* out)
 {
     const float u = 1.0f - y;
@@ -228,9 +242,14 @@ inline void blamp6CurveSix (float y, float* out)
                + a * (47.0f / 240.0f + a * (-37.0f / 96.0f + a * (23.0f / 72.0f + a * (-13.0f / 96.0f + a * (7.0f / 240.0f + a * (-11.0f / 4320.0f))))));
     };
     auto outer = [] (float t) { const float t2 = t * t; return t2 * t2 * t2 * (1.0f / 4320.0f); };
-    out[0] = -outer (y), out[1] = -middle (1.0f + u), out[2] = -inner (u);
-    out[3] = inner (y), out[4] = middle (1.0f + y), out[5] = outer (u);
+    out[0] = -outer (y), out[1] = -middle (1.0f + u);
+    if constexpr (! Ahead)
+    {
+        out[2] = -inner (u);
+        out[3] = inner (y), out[4] = middle (1.0f + y), out[5] = outer (u);
+    }
 }
+template <bool Ahead = false>
 inline void blamp6JerkSix (float y, float* out)
 {
     const float u = 1.0f - y;
@@ -244,8 +263,12 @@ inline void blamp6JerkSix (float y, float* out)
                              + a * (-37.0f / 288.0f + a * (23.0f / 288.0f + a * (-13.0f / 480.0f + a * (7.0f / 1440.0f + a * (-11.0f / 30240.0f)))))));
     };
     auto outer = [] (float t) { const float t2 = t * t; return t2 * t2 * t2 * t * (-1.0f / 30240.0f); };
-    out[0] = outer (y), out[1] = middle (1.0f + u), out[2] = inner (u);
-    out[3] = inner (y), out[4] = middle (1.0f + y), out[5] = outer (u);
+    out[0] = outer (y), out[1] = middle (1.0f + u);
+    if constexpr (! Ahead)
+    {
+        out[2] = inner (u);
+        out[3] = inner (y), out[4] = middle (1.0f + y), out[5] = outer (u);
+    }
 }
 
 #if ECHELON_NEON32
@@ -271,60 +294,7 @@ inline float32x4_t mla (float c, float32x4_t a, float32x4_t t) { return vmlaq_f3
 inline float32x4_t dup (float c) { return vdupq_n_f32 (c); }
 // Organ's: k1 blamp6 + (k2 curve + k3 jerk), as the engine sums them, k1 = d1 in, k2 = d2 e2 and k3 = d3 e3. Where
 // blamp6CurveSix negates its piece (steps 0 to 2), k3 jerk - k2 curve instead, the same to the bit (rounding to
-// nearest is symmetric). Out of line and declared pure: GCC 11 gives its ARM NEON builtins no attributes, so its
-// interprocedural analyses take each for a call that may write any memory, and through foldLoop that changed how the
-// engine's other loops compiled. Declared pure, it is seen to write nothing but its result.
-struct Corners
-{
-    float y[4], d1[4], d2[4], d3[4];
-};
-// Each corner's six residuals together: steps 0 to 3 of lane l at a[4 l], steps 4 and 5 at b[2 l].
-struct Spans
-{
-    float a[16], b[8];
-};
-inline Spans spans (const float32x4_t (&r)[6])
-{
-    Spans out;
-    vst4q_f32 (out.a, float32x4x4_t { { r[0], r[1], r[2], r[3] } });
-    vst2q_f32 (out.b, float32x4x2_t { { r[4], r[5] } });
-    return out;
-}
-// to[k] += a[k] for k < 4 and to[4 + k] += b[k] for k < 2: the six sums smooth () adds, in NEON. In asm, where its
-// operands tell GCC what it reads and writes, as it takes its NEON builtins for calls that may write any memory.
-inline void addSpan (float* to, const float* a, const float* b)
-{
-    asm ("vld1.32 {d16, d17}, [%[a]]\n\t"
-         "vld1.32 {d18}, [%[b]]\n\t"
-         "vld1.32 {d20, d21, d22}, [%[to]]\n\t"
-         "vadd.f32 q10, q10, q8\n\t"
-         "vadd.f32 d22, d22, d18\n\t"
-         "vst1.32 {d20, d21, d22}, [%[to]]"
-         : "+m"(*(float (*)[6]) to)
-         : [to] "r"(to), [a] "r"(a), [b] "r"(b), "m"(*(const float (*)[4]) a), "m"(*(const float (*)[2]) b)
-         : "d16", "d17", "d18", "d20", "d21", "d22");
-}
-// to[k] += a[k] for k < 4, or k < 2 (addTwo), in NEON: the sums foldLoop adds into twice, in asm as addSpan.
-inline void addFour (float* to, const float* a)
-{
-    asm ("vld1.32 {d16, d17}, [%[a]]\n\t"
-         "vld1.32 {d18, d19}, [%[to]]\n\t"
-         "vadd.f32 q9, q9, q8\n\t"
-         "vst1.32 {d18, d19}, [%[to]]"
-         : "+m"(*(float (*)[4]) to)
-         : [to] "r"(to), [a] "r"(a), "m"(*(const float (*)[4]) a)
-         : "d16", "d17", "d18", "d19");
-}
-inline void addTwo (float* to, const float* a)
-{
-    asm ("vld1.32 {d16}, [%[a]]\n\t"
-         "vld1.32 {d18}, [%[to]]\n\t"
-         "vadd.f32 d18, d18, d16\n\t"
-         "vst1.32 {d18}, [%[to]]"
-         : "+m"(*(float (*)[2]) to)
-         : [to] "r"(to), [a] "r"(a), "m"(*(const float (*)[2]) a)
-         : "d16", "d18");
-}
+// nearest is symmetric).
 // Its constants, in the order foldResiduals loads them: each the forms' above.
 alignas (16) inline constexpr float foldResidualConstants[80] = {
     -1.0f / 30240.0f, 1.0f / 4320.0f, -1.0f / 720.0f, -1.0f / 240.0f, 1.0f / 1080.0f, 5.0f / 144.0f,
@@ -347,16 +317,44 @@ alignas (16) inline constexpr float foldResidualConstants[80] = {
 // on 1 + u), 2 (Inner on u) and 5 (Outer on u), u = 1 - y. In asm with the registers by hand: GCC spilled about
 // half of the intrinsic form's 420 instructions and loaded each constant in two halves. q0 to q5 the steps, q8 to
 // q10 y and its powers (then u's), q11 and q12 the polynomials, q13 to q15 k1 to k3.
-__attribute__ ((noinline, pure)) inline Spans foldResiduals (const Corners& c, float in, float e2, float e3)
+// For groups of two to four, load y into q8 and d1, d2, d3 straight
+// from the corner table into q13 to q15. q12 discards the phase. A
+// short group repeats the last valid event in its unused lanes.
+template <class P, class C>
+ECHELON_NEON32_INLINE inline void foldResiduals (const P* p, int count, const C* list, float in, float e2, float e3, float* at1)
 {
-    Spans out;
+    static_assert (sizeof (P) == 8 && offsetof (P, y) == 0 && offsetof (P, j) == 4 && offsetof (P, which) == 6);
+    static_assert (sizeof (C) == 16 && offsetof (C, d1) == 4 && offsetof (C, d2) == 8 && offsetof (C, d3) == 12);
     const float* k = foldResidualConstants;
-    const float* from = c.y;
-    float* o = out.a;
-    asm ("vld1.32 {d16-d19}, [%[c]]!\n\t"
-         "vld1.32 {d28-d31}, [%[c]]\n\t"
+    const P* from = p;
+    const C* corner;
+    // Write the sums through at1 directly, without a temporary array of spans.
+    asm volatile (
+         "ldrh %[tmp], [%[c], #6]\n\t"
+         "vld1.32 {d16[0]}, [%[c]]\n\t"
+         "add %[tmp], %[list], %[tmp], lsl #4\n\t"
+         "vld4.32 {d24[0], d26[0], d28[0], d30[0]}, [%[tmp]]\n\t"
+         "add %[c], %[c], #8\n\t"
+         "ldrh %[tmp], [%[c], #6]\n\t"
+         "vld1.32 {d16[1]}, [%[c]]\n\t"
+         "add %[tmp], %[list], %[tmp], lsl #4\n\t"
+         "vld4.32 {d24[1], d26[1], d28[1], d30[1]}, [%[tmp]]\n\t"
+         "cmp %[n], #2\n\t"
+         "it gt\n\t"
+         "addgt %[c], %[c], #8\n\t"
+         "ldrh %[tmp], [%[c], #6]\n\t"
+         "vld1.32 {d17[0]}, [%[c]]\n\t"
+         "add %[tmp], %[list], %[tmp], lsl #4\n\t"
+         "vld4.32 {d25[0], d27[0], d29[0], d31[0]}, [%[tmp]]\n\t"
+         "cmp %[n], #3\n\t"
+         "it gt\n\t"
+         "addgt %[c], %[c], #8\n\t"
+         "ldrh %[tmp], [%[c], #6]\n\t"
+         "vld1.32 {d17[1]}, [%[c]]\n\t"
+         "add %[tmp], %[list], %[tmp], lsl #4\n\t"
+         "vld4.32 {d25[1], d27[1], d29[1], d31[1]}, [%[tmp]]\n\t"
          "vdup.32 q11, %[in]\n\t"
-         "vmul.f32 q13, q9, q11\n\t"
+         "vmul.f32 q13, q13, q11\n\t"
          "vdup.32 q11, %[e2]\n\t"
          "vmul.f32 q14, q14, q11\n\t"
          "vdup.32 q11, %[e3]\n\t"
@@ -546,37 +544,61 @@ __attribute__ ((noinline, pure)) inline Spans foldResiduals (const Corners& c, f
          "vld1.32 {d24[], d25[]}, [%[k]]!\n\t"
          "vmul.f32 q11, q11, q12\n\t"
          "vmla.f32 q5, q13, q11\n\t"
-         "vst4.32 {d0, d2, d4, d6}, [%[o]]!\n\t"
-         "vst4.32 {d1, d3, d5, d7}, [%[o]]!\n\t"
-         "vst2.32 {d8, d10}, [%[o]]!\n\t"
-         "vst2.32 {d9, d11}, [%[o]]\n\t"
-         : "=m"(out), [k] "+r"(k), [c] "+r"(from), [o] "+r"(o)
-         : [in] "r"(in), [e2] "r"(e2), [e3] "r"(e3), "m"(c), "m"(foldResidualConstants)
-         : "d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7", "d8", "d9", "d10", "d11", "d16", "d17", "d18", "d19", "d20",
+         // Transpose the six steps into four groups, one per corner.
+         // Overlapping spans must accumulate in the original event order.
+         "vtrn.32 q0, q1\n\t"
+         "vtrn.32 q2, q3\n\t"
+         "vswp d1, d4\n\t"
+         "vswp d3, d6\n\t"
+         "vzip.32 q4, q5\n\t"
+         "ldrh %[tmp], [%[events], #4]\n\t"
+         "add %[tmp], %[to], %[tmp], lsl #2\n\t"
+         "vld1.32 {d16, d17, d18}, [%[tmp]]\n\t"
+         "vadd.f32 q8, q8, q0\n\t"
+         "vadd.f32 d18, d18, d8\n\t"
+         "vst1.32 {d16, d17, d18}, [%[tmp]]\n\t"
+         "ldrh %[tmp], [%[events], #12]\n\t"
+         "add %[tmp], %[to], %[tmp], lsl #2\n\t"
+         "vld1.32 {d16, d17, d18}, [%[tmp]]\n\t"
+         "vadd.f32 q8, q8, q1\n\t"
+         "vadd.f32 d18, d18, d9\n\t"
+         "vst1.32 {d16, d17, d18}, [%[tmp]]\n\t"
+         "cmp %[n], #2\n\t"
+         "beq 1f\n\t"
+         "ldrh %[tmp], [%[events], #20]\n\t"
+         "add %[tmp], %[to], %[tmp], lsl #2\n\t"
+         "vld1.32 {d16, d17, d18}, [%[tmp]]\n\t"
+         "vadd.f32 q8, q8, q2\n\t"
+         "vadd.f32 d18, d18, d10\n\t"
+         "vst1.32 {d16, d17, d18}, [%[tmp]]\n\t"
+         "cmp %[n], #3\n\t"
+         "beq 1f\n\t"
+         "ldrh %[tmp], [%[events], #28]\n\t"
+         "add %[tmp], %[to], %[tmp], lsl #2\n\t"
+         "vld1.32 {d16, d17, d18}, [%[tmp]]\n\t"
+         "vadd.f32 q8, q8, q3\n\t"
+         "vadd.f32 d18, d18, d11\n\t"
+         "vst1.32 {d16, d17, d18}, [%[tmp]]\n\t"
+         "1:\n\t"
+         : [k] "+&r"(k), [c] "+&r"(from), [tmp] "=&r"(corner)
+         : [n] "r"(count), [list] "r"(list), [in] "r"(in), [e2] "r"(e2), [e3] "r"(e3), [events] "r"(p), [to] "r"(at1), "m"(foldResidualConstants)
+         : "cc", "memory", "d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7", "d8", "d9", "d10", "d11", "d16", "d17", "d18", "d19", "d20",
            "d21", "d22", "d23", "d24", "d25", "d26", "d27", "d28", "d29", "d30", "d31");
-    return out;
 }
 
 // Drone's and Strings' corners (Engine::rampFour): blamp6Six's constants, as rampFour's asm reads them (d0 to d6).
-// d1[1] is where it puts in.
-alignas (16) inline constexpr float rampConstants[14] = {
+// d1[1] holds the input. The alignment reduces cache conflicts during resonance sweeps with the ARM section order above.
+alignas (128) inline constexpr float rampConstants[14] = {
     7.0f / 180.0f, -11.0f / 720.0f,  -1.0f / 720.0f, 0.0f,          -1.0f / 8.0f,  5.0f / 12.0f,   -0.5f,
     17.0f / 120.0f, 7.0f / 48.0f,     -13.0f / 24.0f, 23.0f / 24.0f, -37.0f / 48.0f, 47.0f / 240.0f, 0.0f,
 };
 
-// a > b in each lane. GCC 11 writes its float compares (vcgtq_f32 and the rest) as C vector compares, which it works
-// out one lane at a time with the scalar unit; this is the one NEON instruction.
-inline uint32x4_t greater (float32x4_t a, float32x4_t b)
-{
-    uint32x4_t r;
-    asm ("vcgt.f32 %q0, %q1, %q2" : "=w"(r) : "w"(a), "w"(b));
-    return r;
-}
-// sinTurns and foldTri, four at a time, each lane the scalar form's operations in its order.
+// Reduce a turn to the same quarter as scalar sinTurns. The middle half
+// takes 0.5 - t. Above 0.5 both t - 1 and -0.5 - (t - 1) are exact, so
+// combining those subtractions keeps every bit of the polynomial input.
 inline float32x4_t sinTurns (float32x4_t t)
 {
-    float32x4_t x = vbslq_f32 (greater (dup (0.5f), t), t, vsubq_f32 (t, dup (1.0f)));
-    x = vbslq_f32 (greater (x, dup (0.25f)), vsubq_f32 (dup (0.5f), x), vbslq_f32 (greater (dup (-0.25f), x), vsubq_f32 (dup (-0.5f), x), x));
+    const float32x4_t x = vmaxq_f32 (vminq_f32 (t, vsubq_f32 (dup (0.5f), t)), vsubq_f32 (t, dup (1.0f)));
     const float32x4_t z = vmulq_f32 (x, dup (6.2831853f)), z2 = vmulq_f32 (z, z);
     float32x4_t s = mla (-1.9841270e-4f, z2, dup (2.7557319e-6f));
     s = mla (8.3333333e-3f, z2, s);
@@ -586,9 +608,13 @@ inline float32x4_t sinTurns (float32x4_t t)
 }
 inline float32x4_t foldTri (float32x4_t u)
 {
-    float32x4_t w = vaddq_f32 (u, dup (9.0f));
-    w = vsubq_f32 (w, vmulq_f32 (dup (4.0f), vcvtq_f32_s32 (vcvtq_s32_f32 (vmulq_f32 (w, dup (0.25f))))));
-    return vsubq_f32 (dup (1.0f), vabsq_f32 (vsubq_f32 (w, dup (2.0f))));
+    // Keep scalar foldTri's rounding at u + 9. Reflect at 8, then at 0 and
+    // 16 (the sine can overshoot slightly), 4 and 2 to get the same triangle.
+    // w is a multiple of 2^-21 even below 4, where |u| > 5. Each reflection
+    // is exact, including w - 8 above 16 where w has even coarser spacing.
+    const float32x4_t w = vaddq_f32 (u, dup (9.0f));
+    const float32x4_t x = vabdq_f32 (vabdq_f32 (w, dup (8.0f)), dup (8.0f));
+    return vsubq_f32 (dup (1.0f), vabdq_f32 (vabdq_f32 (x, dup (4.0f)), dup (2.0f)));
 }
 } // namespace neon
 #endif
@@ -731,10 +757,15 @@ struct Svf
     // the sound. Only the second integrator saturates: the first sees the high pass, the brightest of the three, and
     // saturated it aliased at the base rate (C7 at -22 dB where the linear filter gives -50). With Saturating, the
     // damping grows with the band pass as in runSaturating (the same prediction, so the same self-oscillation).
-    // Out of line (ECHELON_APART, above).
+    // ARMv7 inlines both stages in the styled mixer. The other builds keep them out of line.
     float knee = 0.0f;
-    template <bool Saturating>
-    ECHELON_APART void runAnalog (float x, float& low, float& high)
+    template <bool Saturating, bool ZeroKnee = false>
+#if ECHELON_NEON32
+    ECHELON_NEON32_INLINE
+#else
+    ECHELON_APART
+#endif
+    void runAnalog (float x, float& low, float& high)
     {
         const float v3 = x - ic2;
         float damping = k;
@@ -746,7 +777,9 @@ struct Svf
                 damping = solvedDamping (ic1 + g * v3);
             a1 = 1.0f / (1.0f + g * (g + damping));
         }
-        const float u = a1 * (ic1 + g * v3) * knee, q = u * u;
+        // At full resonance the knee has faded out. Keep the factors of
+        // 27 below, including the rounding of the original divide.
+        const float u = ZeroKnee ? 0.0f : a1 * (ic1 + g * v3) * knee, q = u * u;
         const float n = 27.0f + q, d = 27.0f + 9.0f * q, gn = g * n;
         // v1 = (g v3 + ic1) / (1 + g (damping + g2)) with g2 = g n / d, over 1 / d.
         const float p = (g * v3 + ic1) / (d + g * (damping * d + gn));

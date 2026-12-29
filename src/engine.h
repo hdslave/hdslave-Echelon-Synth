@@ -23,6 +23,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <type_traits>
 
 namespace echelon
 {
@@ -185,6 +186,14 @@ public:
         rate = std::isfinite (sampleRate) && sampleRate > 0.0 ? (float) sampleRate : 48000.0f;
         rate = std::min (std::max (rate, 8000.0f), 192000.0f);
         tankLength = std::min ((int) (0.0371f * rate), tankSize - 64);
+#ifdef ECHELON_SP16
+        // Keep just the live history in cache. Even at 192 kHz the 37.1 ms
+        // loop plus 48 samples of modulation and the adjacent read fit in
+        // 8192. Both stereo taps are shorter. Activation clears the ring.
+        tankMask = tankLength + 64 <= 2048 ? 2047 : tankLength + 64 <= 4096 ? 4095 : tankSize - 1;
+        tankWrite = 0;
+        tankModPhase = 0.0f;
+#endif
         tapLeft = (int) (0.0213f * rate);
         tapRight = (int) (0.0297f * rate);
         tankModDepth = 0.00025f * rate;
@@ -192,6 +201,12 @@ public:
         topFadeScale = 1.0f / (topFadeHigh - topFadeLow);
         cornerLow = cornerLowHz / rate, cornerHigh = cornerHighHz / rate, cornerScale = 1.0f / (cornerHigh - cornerLow);
         topStep = 1.0f / std::max (1.0f, topRampSeconds * rate);
+#ifdef ECHELON_SP16
+        // Activation reuses frame numbers. No cursor from the last run is valid.
+        std::fill_n (organUntil, slotCount, -1);
+        for (int i = 1; i < tickFrames; ++i)
+            organShare[i] = (float) (1.0 - std::exp (-(double) i / (0.01 * rate)));
+#endif
         characterRampTop = (int) (characterRampSeconds * rate) / tickFrames;
         combHoldStep = 1.0f / std::max (1.0f, switchSeconds * rate);
         for (int s = 0; s < slotCount; ++s) // Grain's window rates: the sample rate's alone
@@ -200,6 +215,11 @@ public:
         lfoAnchorCycles = 0.0, lfoAnchorFrame = 0, songBeats = 0.0, songFrame = 0, hostPlaying = false, walkCycle = -1;
         hostClock = ownClock = ownStartDue = previewing = wasArmed = aligned = resetNext = false;
         seqPosition = ownBase = 0.0, ownFrames = 0, clockedK = 0, lastBlock = 0, lastStep = -1, stepIndex = 0, clockedAt = -((int64_t) 1 << 40);
+#ifdef ECHELON_SP16
+        coefficientsDirty = true;
+        std::fill_n (changed, ParamId::count, true);
+        rateCoefficients();
+#endif
         dirty = true;
         reset();
         sequencerSwitched();
@@ -232,6 +252,12 @@ public:
             case ParamId::clockDiv: regridWanted = true; break;
             default: break;
         }
+#ifdef ECHELON_SP16
+        // A pad move must leave other edits pending, even if it comes last.
+        // The two axes are read directly at the control tick.
+        if (id != ParamId::character && id != ParamId::spread)
+            coefficientsDirty = changed[id] = true;
+#endif
         dirty = true;
         controlDue = true;
     }
@@ -423,24 +449,22 @@ public:
     {
         if (! std::isfinite (bpm) || bpm < 1.0)
             bpm = songBpm;
-        const double cyclesBefore = lfoCycles (frameNow);
+        // Only stopping or changing the stopped sync tempo needs the
+        // phase on the previous clock. Read it before updating the anchor.
+        const bool anchor = ! playing && (hostPlaying || (knob[ParamId::lfoSync] >= 0.5f && bpm != lfoFreeBpm));
+        const double cyclesBefore = anchor ? lfoCycles (frameNow) : 0.0;
         if (playing)
         {
-            const double predicted = songBeats + (double) (frameNow - songFrame) * songBpm / (60.0 * rate);
+            const double predicted = songBeats + frameDelta (frameNow - songFrame) * songBpm / (60.0 * rate);
             if (! hostPlaying || std::fabs (beats - predicted) > 1.0 / 16.0)
                 songBeats = beats, songFrame = frameNow, songBpm = bpm; // a start or a jump
             else if (bpm != songBpm)
                 songBeats = predicted, songFrame = frameNow, songBpm = bpm;
         }
         else if (bpm != songBpm)
-            songBeats += (double) (frameNow - songFrame) * songBpm / (60.0 * rate), songFrame = frameNow, songBpm = bpm;
-        if (playing != hostPlaying)
-        {
-            hostPlaying = playing;
-            if (! playing) // stopped: the synced LFO runs on freely from where it was
-                lfoAnchorCycles = cyclesBefore, lfoAnchorFrame = frameNow, lfoFreeBpm = bpm;
-        }
-        if (! playing && knob[ParamId::lfoSync] >= 0.5f && bpm != lfoFreeBpm)
+            songBeats += frameDelta (frameNow - songFrame) * songBpm / (60.0 * rate), songFrame = frameNow, songBpm = bpm;
+        hostPlaying = playing;
+        if (anchor)
             lfoAnchorCycles = cyclesBefore, lfoAnchorFrame = frameNow, lfoFreeBpm = bpm;
         sequencerTransport (playing, beats, bpm, frames);
     }
@@ -723,7 +747,12 @@ private:
     };
     enum { smoothOsc, smoothPerc, smoothDry, smoothWet, smoothOut, smoothReturn, smoothDrive, smoothDrivePost, smoothCount };
 
+#ifdef ECHELON_SP16
+    static constexpr int tankSize = 8192;
+#else
     static constexpr int tankSize = 1 << 14; // 85 ms at 192 kHz; the loop is 37 ms
+    static constexpr int tankMask = tankSize - 1;
+#endif
     static constexpr int combSize = 1 << 12; // the Noise model's short delay: up to 12 ms at 192 kHz
     static constexpr int dispersionStages = 10;
     static constexpr float dispersionCoef = -0.62f;
@@ -736,6 +765,10 @@ private:
     float chordNorm[slotCount + 1] {};
     float rate = 48000.0f;
     bool dirty = true, controlDue = true;
+#ifdef ECHELON_SP16
+    bool coefficientsDirty = true;
+    bool changed[ParamId::count] {};
+#endif
     int64_t frameNow = 0;
 
     // Notes and gates.
@@ -800,15 +833,22 @@ private:
     {
         float at, d1, d2, d3; // the place in a turn, and the turns of the slope, the curve and its change, in turns
     };
+#ifdef ECHELON_SP16
+    // The SP-16 scan wraps at phase one. One turn and an end mark suffice.
+    FoldCorner foldCorners[foldCornerMax + 1] { { 4.0f, 0.0f, 0.0f, 0.0f } };
+#else
     // The list three times over (a turn earlier, as listed, a turn later), so a window of three steps either side of
     // any phase reads it in order; then an end mark past every window.
     FoldCorner foldCorners[3 * foldCornerMax + 1] { { 4.0f, 0.0f, 0.0f, 0.0f } };
+#endif
     int foldCornerCount = 0;
     float foldTop = 1.0f, foldCornersGain = -1.0f; // fold (g): Strings' saw steps from it to -fold (g); the gain listed
     Model foldCornersModel = Model::organ;
+#ifndef ECHELON_SP16
     int noisePlace[slotCount] {}; // Noise: where each slot's register is in its sequence, and how far into that step
     float noiseSteps[slotCount] {}, noiseStepInc[slotCount] {}, noiseInvInc[slotCount] {};
     float comb[combSize] {};
+#endif
     int combWrite = 0;
     float combDelayNow = 0.0f, combMix = 0.0f;
     // While Character's knob moves (characterRampTicks, ticks left): where the short delay's time and mix and the FM depth
@@ -821,6 +861,10 @@ private:
     float oscNorm = 1.0f / slotCount, chordNormNow = chordLevel;
     float slotAttackStep = 0.0f, stealStep = 0.0f;
     bool oscRestTick = false;
+#ifdef ECHELON_SP16
+    int noisePlace[slotCount] {}; // Noise: where each slot's register is in its sequence, and how far into that step
+    float noiseSteps[slotCount] {}, noiseStepInc[slotCount] {}, noiseInvInc[slotCount] {};
+#endif
 
     // Mixer, filters, VCA.
     dsp::Svf f1, f2;
@@ -837,6 +881,10 @@ private:
     Smoothed compDrySmooth { 1.0f, 1.0f, 0.0f }, compLowSmooth; // its gains gliding, as smooth[] (only while it works)
     bool kneeWorking = false; // a knee in either filter (Filter Style, before the cutoff's ceiling)
     bool compWorking = false; // Reso Comp lifting, or its gains on their way back to rest
+#ifdef ECHELON_SP16
+    bool levelsSettled = false;
+    bool compAtCap = false;
+#endif
     float returnSample = 0.0f, returnGainTarget = 0.0f;
     bool returnRuns = false, loopSeedDue = false, loopSeeded = false, returnLimits = false;
     float returnKneeNow = returnKnee, returnSpanNow = returnCeiling - returnKnee, returnSpanInv = 1.0f / (returnCeiling - returnKnee);
@@ -847,7 +895,11 @@ private:
     float lfoSlewCoef = 1.0f, glideCoef = 1.0f, keyTrackCoef = 1.0f, chordNormCoef = 1.0f, combCoef = 1.0f, smoothCoef = 1.0f;
 
     // The spring tank.
+#ifdef ECHELON_SP16
+    int tankMask = tankSize - 1;
+#else
     float tank[tankSize] {};
+#endif
     int tankWrite = 0, tankLength = 1780, tapLeft = 1022, tapRight = 1425;
     float tankModDepth = 12.0f, tankModPhase = 0.0f, tankModInc = 0.0f;
 #if ECHELON_NEON32
@@ -867,6 +919,11 @@ private:
     uint32_t quietTicks = 0;
     bool tickBusy = false;
     float tickPeak = 0.0f;
+#ifdef ECHELON_SP16
+    // Keep mixer and spring controls together, ahead of both delay lines.
+    float tank[tankSize] {};
+    float comb[combSize] {};
+#endif
 
     // The sequencer: its clock's place in quarter notes and how far a frame moves it, the host's or its own.
     double seqPosition = 0.0, perFrame = 0.0, reached = -1.0e300;
@@ -894,6 +951,18 @@ private:
     int64_t walkCycle = -1;
     float walkValue = 0.0f;
 
+#ifdef ECHELON_SP16
+    // All Organ slots share the same fold ramp. Two spare lanes cover a final half vector.
+    float organFrom = 0.0f, organRamp[2 * tickFrames + 2] {};
+    // An edit after a tick starts replaces only the remaining share of the glide.
+    float organTarget = 0.0f, organShare[tickFrames] {}, organSpeed[foldCornerMax] {};
+    // Cursor for the next moving segment. Invalidated with the slot's fold carry.
+    int64_t organUntil[slotCount] {};
+    int organNext[slotCount] {}, organCount[slotCount] {};
+    bool organManual = false, organTracking = false;
+    bool organMoving = false;
+#endif
+
     // --- Knob helpers ---------------------------------------------------------------------------------------------
     bool droneMode() const { return envMode() == EnvMode::drone && ! chordMode(); }
     float platePitch (int plate) const { return (float) initRootNote + knob[ParamId::stepPitch (plate)]; }
@@ -920,33 +989,86 @@ private:
     void recomputeCoefficients()
     {
         dirty = false;
-        // Attack: an exponential approach to 1.3 of the peak, reaching the peak in the Attack time.
-        const double attack = std::max (1.0e-5, (double) timeOf (attackRange, knob[ParamId::attack]));
-        attackCoef = (float) (1.0 - std::exp (-std::log (1.3 / 0.3) / (attack * rate)));
-        releaseCoef = perSample (timeOf (releaseRange, knob[ParamId::decayRelease]));
+#ifdef ECHELON_SP16
+        if (coefficientsDirty)
+        {
+            coefficientsDirty = false;
+            levelsSettled = false;
+            updateCoefficients();
+            std::fill_n (changed, ParamId::count, false);
+        }
+#else
+        updateCoefficients();
+#endif
+        // Even XY-only moves apply these effects at the event frame.
+        if (snapDue || quietTicks >= quietTicksToRest) // onto silence the drive applies at once, between ticks too
+            smooth[smoothDrive] = { driveGain, driveGain, 0.0f }, smooth[smoothDrivePost] = { drivePost, drivePost, 0.0f };
+        loopSeeded = false;
+    }
+
+    // Only the sample rate changes these. Keep the SP-16's soft-float
+    // exponential calls off the control edit path.
+    void rateCoefficients()
+    {
         holdCoef = (float) (1.0 - std::exp (-1.0 / (0.005 * rate)));
         chokeStep = 1.0f / std::max (1.0f, chokeSeconds * rate);
         slotAttackStep = 1.0f / std::max (1.0f, slotAttackSeconds * rate);
         stealStep = 1.0f / std::max (1.0f, stealSeconds * rate);
-        percCoef = perSample (timeOf (percDecayRange, knob[ParamId::percDecay]));
         percRampStep = 1.0f / std::max (1.0f, 0.0003f * rate);
         thumpBendCoef = (float) std::exp (-1.0 / ((double) percFallSeconds * rate));
         clickCoef = (float) std::exp (-1.0 / (0.0015 * rate));
-        const double slew = (double) knob[ParamId::lfoSlew] * knob[ParamId::lfoSlew];
-        lfoSlewCoef = perTick (slew);
-        const double glide = glideSeconds (knob[ParamId::glide]);
-        glideCoef = perTick (glide / 3.0);
         keyTrackCoef = perTick (0.02);
         chordNormCoef = perTick (0.01);
         combCoef = perTick (0.03);
         smoothCoef = perTick (0.01);
         pitchKnobCoef = perTick (pitchKnobSeconds);
-        // Mixer drive: 0 to 24 dB into the clip, with half of it taken back after.
-        driveGain = (float) std::exp ((double) knob[ParamId::mixerDrive] * std::log (16.0));
-        drivePost = mixHeadroom / (float) std::sqrt ((double) driveGain);
-        if (snapDue || quietTicks >= quietTicksToRest) // onto silence the drive applies at once, between ticks too
-            smooth[smoothDrive] = { driveGain, driveGain, 0.0f }, smooth[smoothDrivePost] = { drivePost, drivePost, 0.0f };
         switchStep = 1.0f / std::max (1.0f, switchSeconds * rate);
+        tankModInc = 0.53f / rate;
+    }
+
+    // Refresh independent time constants only when their control moved. A
+    // change of sample rate invalidates all of them, even on reactivation.
+    bool refresh (uint32_t id) const
+    {
+#ifdef ECHELON_SP16
+        return changed[id];
+#else
+        (void) id;
+        return true;
+#endif
+    }
+
+    void updateCoefficients()
+    {
+#ifndef ECHELON_SP16
+        rateCoefficients();
+#endif
+        // Attack: an exponential approach to 1.3 of the peak, reaching the peak in the Attack time.
+        if (refresh (ParamId::attack))
+        {
+            const double attack = std::max (1.0e-5, (double) timeOf (attackRange, knob[ParamId::attack]));
+            attackCoef = (float) (1.0 - std::exp (-std::log (1.3 / 0.3) / (attack * rate)));
+        }
+        if (refresh (ParamId::decayRelease))
+            releaseCoef = perSample (timeOf (releaseRange, knob[ParamId::decayRelease]));
+        if (refresh (ParamId::percDecay))
+            percCoef = perSample (timeOf (percDecayRange, knob[ParamId::percDecay]));
+        if (refresh (ParamId::lfoSlew))
+        {
+            const double slew = (double) knob[ParamId::lfoSlew] * knob[ParamId::lfoSlew];
+            lfoSlewCoef = perTick (slew);
+        }
+        if (refresh (ParamId::glide))
+        {
+            const double glide = glideSeconds (knob[ParamId::glide]);
+            glideCoef = perTick (glide / 3.0);
+        }
+        // Mixer drive: 0 to 24 dB into the clip, with half of it taken back after.
+        if (refresh (ParamId::mixerDrive))
+        {
+            driveGain = (float) std::exp ((double) knob[ParamId::mixerDrive] * std::log (16.0));
+            drivePost = mixHeadroom / (float) std::sqrt ((double) driveGain);
+        }
         const bool highPass = knob[ParamId::f1Mode] >= 0.5f;
         if (highPass != f1HighPass)
         {
@@ -960,15 +1082,34 @@ private:
                 f1Blend = highPass ? 1.0f : 0.0f;
         }
         // Filter Style and Filter Drive (Digital at no drive: the filters of 0.4.7, to the bit).
-        const double drive2 = filterStyleControls();
-        resonanceOf (knob[ParamId::f1Resonance], drive2, f1);
-        resonanceOf (knob[ParamId::f2Resonance], drive2, f2);
+        const float oldBound1 = std::max (f1.k, resonanceBoundFloor), oldBound2 = std::max (f2.k, resonanceBoundFloor);
+        const bool resonance = refresh (ParamId::f1Resonance) || refresh (ParamId::f2Resonance);
+        if (resonance || refresh (ParamId::filterDrive) || refresh (ParamId::filterStyle))
+        {
+            const double drive2 = filterStyleControls();
+            resonanceOf (ParamId::f1Resonance, drive2, f1);
+            if (knob[ParamId::f1Resonance] == knob[ParamId::f2Resonance])
+                f2.k = f1.k, f2.sat = f1.sat;
+            else
+                resonanceOf (ParamId::f2Resonance, drive2, f2);
+        }
         // The spring: the loop falls 60 dB in Spring Decay; damping by Spring Tone.
-        const double t60 = timeOf (springDecayRange, knob[ParamId::springDecay]);
-        tankGain = (float) std::pow (10.0, -3.0 * (double) tankLength / (t60 * rate));
-        tankDamp = (float) (1.0 - std::exp (-2.0 * M_PI * springToneHz (knob[ParamId::springTone]) / rate));
+        if (refresh (ParamId::springDecay))
+        {
+            const double t60 = timeOf (springDecayRange, knob[ParamId::springDecay]);
+            tankGain = (float) std::pow (10.0, -3.0 * (double) tankLength / (t60 * rate));
+        }
+        if (refresh (ParamId::springTone))
+            tankDamp = (float) (1.0 - std::exp (-2.0 * M_PI * springToneHz (knob[ParamId::springTone]) / rate));
         satOffset = dsp::softClip (satBias);
-        tankModInc = 0.53f / rate;
+        // At high resonance both damping bounds can stay at the floor
+        // while the filters themselves change. Only the bounds feed the
+        // return calculation and compensation, along with their own knobs.
+        const float bound1 = std::max (f1.k, resonanceBoundFloor), bound2 = std::max (f2.k, resonanceBoundFloor);
+        const bool boundsChanged = bound1 != oldBound1 || bound2 != oldBound2;
+        if (! boundsChanged && ! refresh (ParamId::resoComp) && ! refresh (ParamId::mixerDrive) &&
+            ! refresh (ParamId::springDecay) && ! refresh (ParamId::springReturn))
+            return;
         // The return: a share of the most the loop can take. Every part of the loop is bounded: the drive's
         // small-signal gain sqrt (driveGain) (the clip's slope is at most 1), both filters' resonant peaks, the VCA
         // (at most 1), the tank's input and its peak 1 / (1 - 1.0025 g) (the DC blocker's peak is 1.0025; the damping,
@@ -978,10 +1119,11 @@ private:
         // mean gain over frequency, 1 / sqrt (1 - (1.0025 g)^2). The limiter comes in with it.
         const double tankPeak = 1.0 / (1.0 - 1.0025 * (double) tankGain);
         const double drive = std::sqrt ((double) driveGain);
-        const double peak1 = svfPeak (std::max (f1.k, resonanceBoundFloor)), peak2 = svfPeak (std::max (f2.k, resonanceBoundFloor));
+        const double peak1 = svfPeak (bound1), peak2 = bound2 == bound1 ? peak1 : svfPeak (bound2);
         // Reso Comp: the shelf lifts the low end by compGain at most and takes the rest down by it, so the bound counts
         // its lift (Filter Style's saturation only lowers the filters' gain: the bound holds).
-        resoCompControls (std::max (peak1, peak2));
+        if (boundsChanged || refresh (ParamId::resoComp))
+            resoCompControls (std::max (peak1, peak2));
         const double loop = drive * peak1 * peak2 * compGain * springIn * tankPeak; // in Phase 1's order: the same gain to the bit up to returnOverStart
         const double tankMean = 1.0 / std::sqrt (1.0 - 1.0025 * 1.0025 * (double) tankGain * (double) tankGain);
         const double flat = drive * compGain * springIn * tankMean;
@@ -1002,14 +1144,14 @@ private:
         }
         returnGainTarget = (float) gain;
         returnRuns = gain * loop > 1.0; // the loop can pass unity at its worst frequency
-        loopSeeded = false;
     }
     // Filter Style's controls: each filter's knee (Filter Drive's gain on the style's, faded out over the top fifth of
     // Resonance), and Filter Drive's gain squared, for Resonance's saturation. Out of line, as Svf::runAnalog (dsp.h):
     // inlined, this TU's new code moved what else GCC inlined.
     __attribute__ ((noinline)) double filterStyleControls()
     {
-        const double filterDrive = std::pow (filterDriveTop, (double) knob[ParamId::filterDrive]);
+        const double amount = knob[ParamId::filterDrive];
+        const double filterDrive = amount == 0.0 ? 1.0 : amount == 1.0 ? filterDriveTop : std::pow (filterDriveTop, amount);
         const float knee = styleKnee[std::clamp ((int) knob[ParamId::filterStyle], 0, 2)] * (float) filterDrive;
         for (int which = 0; which < 2; ++which)
         {
@@ -1024,6 +1166,7 @@ private:
     }
     // Reso Comp's two gains, a tick's glide as smooth[]'s (glideTo's, written out). Out of line, and calling nothing,
     // as Svf::runAnalog (dsp.h).
+    ECHELON_AUDIO_SECTION (s04_glideComp)
     ECHELON_APART void glideComp (bool fromRest)
     {
         for (int i = 0; i < 2; ++i)
@@ -1046,7 +1189,25 @@ private:
     // Reso Comp's gains from the louder filter's peak. Out of line, as above.
     ECHELON_APART void resoCompControls (double peak)
     {
-        const double liftDb = (double) knob[ParamId::resoComp] * std::min (resoCompShare * 20.0 * std::log10 (peak), resoCompTopDb);
+#ifdef ECHELON_SP16
+        // Consecutive peaks above this bound request exactly the same lift
+        // while Reso Comp is unchanged. Keep gliding the current targets.
+        const bool capped = peak >= 16.0;
+        if (capped && compAtCap && ! refresh (ParamId::resoComp))
+            return;
+        compAtCap = capped;
+#endif
+        if (knob[ParamId::resoComp] == 0.0f)
+        {
+            // Keep compWorking set until any previous boost has glided out.
+            compGain = 1.0, compDry = 1.0f, compLow = 0.0f;
+            return;
+        }
+        // At a peak of 16 the requested lift already exceeds the cap
+        // (10 log10(16) > 12 dB). High resonances need no logarithm.
+        static_assert (resoCompShare == 0.5 && resoCompTopDb == 12.0);
+        const double lift = peak >= 16.0 ? resoCompTopDb : std::min (resoCompShare * 20.0 * std::log10 (peak), resoCompTopDb);
+        const double liftDb = (double) knob[ParamId::resoComp] * lift;
         compGain = std::pow (10.0, liftDb / 40.0);
         compDry = (float) (1.0 / compGain), compLow = (float) (compGain - 1.0 / compGain);
         if (compLow != 0.0f)
@@ -1055,10 +1216,16 @@ private:
     // Resonance: damping 2 (none) to 0.02 (a Q of 50), exponential over the knob, as in Phase 1 up to
     // resonanceSatStart. Past it the saturation rises and the damping drops on, both with the square of the way there.
     // Filter Drive's gain squared scales the saturation, as an input that much louder would (its level taken back after).
-    static void resonanceOf (float r, double drive2, dsp::Svf& f)
+    void resonanceOf (uint32_t id, double drive2, dsp::Svf& f) const
     {
+        const float r = knob[id];
         const double s = r > resonanceSatStart ? ((double) r - resonanceSatStart) / (1.0 - resonanceSatStart) : 0.0;
-        f.k = (float) (2.0 * std::exp (-std::log (100.0) * r) - resonanceDampingDrop * s * s);
+        if (refresh (id))
+        {
+            // At full resonance the 2/100 endpoint gives the same rounded float after the drop.
+            const double damping = r == 1.0f ? 0.02 : 2.0 * std::exp (-std::log (100.0) * r);
+            f.k = (float) (damping - resonanceDampingDrop * s * s);
+        }
         f.sat = (float) (resonanceSatTop * s * s * drive2);
     }
 
@@ -1146,6 +1313,7 @@ private:
     }
     // The cutoff knobs glide as the levels do (a stepped knob rings a resonant filter at each step), and so do Tune and
     // Spread (a pitch that jumps changes every oscillator's slope at once, a click); from rest they jump.
+    ECHELON_AUDIO_SECTION (s11_glideCutoffs)
     __attribute__ ((noinline)) void glideCutoffs (bool fromRest)
     {
         f1CutoffNow = fromRest ? knob[ParamId::f1Cutoff] : glideTo (f1CutoffNow, knob[ParamId::f1Cutoff], smoothCoef, 1.0e-6f);
@@ -1159,6 +1327,7 @@ private:
     // (shortDelayRamped): held for a tick and then moved, its read place jumped 3,000 times a second and the feedback
     // repeated every jump. So does Metal's FM depth (rampModulation), whose steps a tick apart are a step in every
     // carrier's phase. `atOnce`: nothing is heard to step. Out of line, and calling nothing, as glideComp.
+    ECHELON_AUDIO_SECTION (s16_glideCharacter)
     ECHELON_APART void glideCharacter (bool atOnce)
     {
         const float target = knob[ParamId::character];
@@ -1166,6 +1335,9 @@ private:
             characterNow = target, characterRampTicks = 0;
         else if (characterNow != target)
         {
+#ifdef ECHELON_SP16
+            organFrom = foldGain; // read only during a tick in which the knob moved
+#endif
             const float next = characterNow + (target - characterNow) * smoothCoef;
             // It has arrived too where a step is too small to move the float (at 88.2 kHz and up, short of the 1e-6).
             characterNow = std::fabs (target - next) < 1.0e-6f || next == characterNow ? target : next;
@@ -1204,6 +1376,9 @@ private:
         if (next != built)
         {
             built = next;
+#ifdef ECHELON_SP16
+            organManual = false;
+#endif
             // Nothing of the last model carries over: the short delay's history and the folder's memory start clean.
             std::memset (comb, 0, sizeof (comb));
             combCharacter = -1.0f, combHold = 0.0f;
@@ -1222,14 +1397,20 @@ private:
                 if ((restartDue >> s) & 1u)
                     restartSlot (s);
         if (changes && ! chordBuilt && ! heard)
-            gatherUnison();
+        {
+#ifdef ECHELON_SP16
+            // A note already queued at this frame will gather after all its edits.
+            if (! gatherDue)
+#endif
+                gatherUnison();
+        }
         restartDue = 0;
         controlDue = true;
     }
     // At Spread 0 the Mono stack is one note eight times, and its level is set by how far apart the eight phases lie: they
     // keep their places for as long as Spread stays there. A Spread moved away and back, a chord or another preset leaves
     // them anywhere, and the stack then played 5 to 10 dB under the same patch opened new. So where that is not heard a
-    // scattered stack goes back to its starting places; one that never left them keeps its phases as they are. That is
+    // scattered stack goes back to its starting places. On SP-16, Organ also restarts an aligned stack here. This is
     // at a note or a step that starts with the envelope and the Drone's hold both ended, whatever else still sounds
     // (gatherDue: triggerEnv sees it, and the next applyControl gathers, after every event at that frame), and at a Model
     // or Play Mode switch once it has faded out. All eight restart, a step in the sound, so never while they are heard:
@@ -1246,9 +1427,27 @@ private:
             d -= d < -0.5f ? -1.0f : d > 0.5f ? 1.0f : 0.0f;
             scattered |= d < -startPhaseSlack || d > startPhaseSlack;
         }
+        // A scattered stack also has secondary phases to reset. Leaving
+        // those behind can change the next Reed note after a model switch.
         if (scattered)
             for (int s = 0; s < slotCount; ++s)
                 restartSlot (s);
+#ifdef ECHELON_SP16
+        // A switch can finish while more edits are pending at this frame.
+        // Only restart Organ after the final Spread and Glide values are known.
+        if (gatherDue && built == Model::organ)
+        {
+            if (knob[ParamId::glide] == 0.0f)
+                pitchNow = pitchTarget;
+            if (! scattered)
+                for (int s = 0; s < slotCount; ++s)
+                {
+                    phase[s] = (float) s * startPhaseStep;
+                    foldCarryAt[s] = -1;
+                }
+            down.clear();
+        }
+#endif
     }
 
     // --- The envelope ----------------------------------------------------------------------------------------------
@@ -1563,10 +1762,10 @@ private:
         controlDue = true;
     }
 
-    bool voiceIdle() const
+    bool voiceIdle (int sounding = -1) const
     {
-        return envStage == Stage::idle && holdStage == Stage::idle && percStage == Stage::idle && slotsSounding() == 0 && ! pingDue
-               && ! wetFading;
+        return envStage == Stage::idle && holdStage == Stage::idle && percStage == Stage::idle &&
+               (sounding < 0 ? slotsSounding() : sounding) == 0 && ! pingDue && ! wetFading;
     }
 
     // --- The sequencer ---------------------------------------------------------------------------------------------
@@ -1610,7 +1809,7 @@ private:
             // on a moving clock does), so the frame the change lands on decides, not where the host's blocks fall.
             hostClock = true;
             perFrame = songBpm / 60.0 / rate;
-            seqPosition = songBeats + (double) (frameNow - songFrame) * perFrame;
+            seqPosition = songBeats + frameDelta (frameNow - songFrame) * perFrame;
             reached = -1.0e300, aligned = false, regridWanted = true;
         }
         const bool armed = sequenceArmed();
@@ -1762,7 +1961,12 @@ private:
     int64_t clockAtOrBefore (double beats) const
     {
         const double grid = stepBeats();
-        const int64_t b = (int64_t) std::floor (beats / grid + 1.0e-9);
+        const double place = beats / grid + 1.0e-9;
+#ifdef ECHELON_SP16
+        const int64_t b = place >= 0.0 && place < 4294967296.0 ? (int64_t) (uint32_t) place : (int64_t) std::floor (place);
+#else
+        const int64_t b = (int64_t) std::floor (place);
+#endif
         if ((b & 1) == 0 || knob[ParamId::swing] == 0.5f)
             return b;
         return beats / grid + 1.0e-9 < clockBeat (b) / grid ? b - 1 : b; // between the grid line and the late clock
@@ -1873,14 +2077,24 @@ private:
             lfoHzKnob = k, lfoHzCached = lfoHz (k);
         return lfoHzCached;
     }
+    // ARMv7 converts a 32-bit delta directly in VFP. Retain the full
+    // conversion for long sessions and backwards clock jumps.
+    static double frameDelta (int64_t frames)
+    {
+#ifdef ECHELON_SP16
+        if ((uint64_t) frames <= UINT32_MAX)
+            return (double) (uint32_t) frames;
+#endif
+        return (double) frames;
+    }
     double lfoCycles (int64_t frame) const
     {
         if (knob[ParamId::lfoSync] >= 0.5f && hostPlaying)
         {
-            const double beats = songBeats + (double) (frame - songFrame) * songBpm / (60.0 * rate);
+            const double beats = songBeats + frameDelta (frame - songFrame) * songBpm / (60.0 * rate);
             return beats / lfoSyncBeats[lfoSyncIndex (knob[ParamId::lfoRate])];
         }
-        return lfoAnchorCycles + (double) (frame - lfoAnchorFrame) * lfoHzNow() / rate;
+        return lfoAnchorCycles + frameDelta (frame - lfoAnchorFrame) * lfoHzNow() / rate;
     }
     // Rate or Sync moved: the free-running LFO carries on from where it was.
     void reanchorLfo (float old, uint32_t id)
@@ -1892,12 +2106,32 @@ private:
         lfoAnchorCycles = cycles, lfoAnchorFrame = frameNow;
         lfoFreeBpm = songBpm;
     }
+    ECHELON_AUDIO_SECTION (s09_lfo)
     float lfoRaw (int64_t frame)
     {
         const double cycles = lfoCycles (frame);
+#ifdef ECHELON_SP16
+        double whole;
+        int64_t ci;
+        // Leave zero on the floor path. This retains the sign of a zero input and resolves
+        // the shared math call during activation, before the sequencer starts.
+        if (cycles > 0.0 && cycles < 4294967296.0)
+        {
+            const uint32_t tick = (uint32_t) cycles;
+            ci = tick;
+            whole = (double) tick;
+        }
+        else
+        {
+            whole = std::floor (cycles);
+            ci = (int64_t) whole;
+        }
+        const float t = (float) (cycles - whole);
+#else
         const double whole = std::floor (cycles);
         const float t = (float) (cycles - whole);
         const int64_t ci = (int64_t) whole;
+#endif
         const uint32_t c = (uint32_t) ci;
         switch ((LfoShape) (int) knob[ParamId::lfoShape])
         {
@@ -1931,6 +2165,7 @@ private:
     // --- Control ticks ---------------------------------------------------------------------------------------------
     // At each tick's first frame (every 16 frames from activation): the quiet count, what glides, the Chord slots'
     // bookkeeping and the level ramps for the tick.
+    ECHELON_AUDIO_SECTION (s02_control)
     void advanceControl()
     {
         // The tick just ended was quiet if nothing played in it and the spring had fallen below quietLevel. After
@@ -1952,9 +2187,12 @@ private:
         if (dirty)
             recomputeCoefficients();
         // Chord slots: a finished steal starts its new note now, a released slot whose envelope has ended is freed.
+        int sounding = 0;
         for (int i = 0; i < slotCount; ++i)
         {
             Slot& s = slot[i];
+            if (s.owner == Owner::none)
+                continue;
             if (s.ramp == Ramp::waiting)
             {
                 if (s.held)
@@ -1968,55 +2206,87 @@ private:
                 else
                     s = Slot {};
             }
-            else if (s.owner != Owner::none && (s.ramp == Ramp::done || (! s.held && envStage == Stage::idle)))
+            else if (s.ramp == Ramp::done || (! s.held && envStage == Stage::idle))
                 s = Slot {};
+            sounding += s.owner != Owner::none;
         }
         if (switching != Switch::none)
             tickSwitch();
+#ifdef ECHELON_SP16
+        // A switch can restart oscillators but does not change slot ownership.
+        oscRestTick = voiceIdle (sounding);
+#else
         oscRestTick = voiceIdle();
+#endif
         // LFO with its slew.
         const float raw = lfoRaw (frameNow);
         lfoSlewed += (raw - lfoSlewed) * lfoSlewCoef;
         // Glide, key track, the chord's level and the short delay's time.
         pitchNow = glideTo (pitchNow, pitchTarget, glideCoef, 1.0e-4f);
         keyTrackNow = glideTo (keyTrackNow, lastNote, keyTrackCoef, 1.0e-4f);
-        chordNormNow = glideTo (chordNormNow, chordNorm[slotsSounding()], chordNormCoef, 1.0e-6f);
+        chordNormNow = glideTo (chordNormNow, chordNorm[sounding], chordNormCoef, 1.0e-6f);
         const bool fromRest = quietTicks >= quietTicksToRest;
         glideCharacter (fromRest || snapDue);
         combDelayNow = glideTo (combDelayNow, combDelayTarget(), combCoef, 1.0e-3f);
-        // Level ramps for this tick. From rest (silent for quietTicksToRest ticks, the tank cleared) they take their
-        // targets at once: nothing sounds to step, so settings sent with a note from silence are in place for it.
-        for (int i = 0; i < smoothCount; ++i)
-        {
-            Smoothed& s = smooth[i];
-            if (fromRest)
-            {
-                const float t = smoothTarget (i);
-                s = { t, t, 0.0f };
-                continue;
-            }
-            s.start = s.next;
-            s.next = glideTo (s.start, smoothTarget (i), smoothCoef, 1.0e-6f);
-            s.step = (s.next - s.start) * (1.0f / (float) tickFrames);
-        }
-        if (compWorking)
-            glideComp (fromRest);
+#ifdef ECHELON_SP16
+        if (! levelsSettled)
+            levelsSettled = advanceLevels (fromRest);
+#else
+        advanceLevels (fromRest);
+#endif
         glideCutoffs (fromRest);
         // Resting, nothing can sound before an event wakes it, and every event that can sets controlDue: the
         // coefficients (applyControl keeps no state) wait for it.
         if (! resting())
             controlDue = true;
     }
+    // A level depends only on knobs and their coefficients. Once the start
+    // of every ramp reaches its target, the steps are all zero. Reuse that
+    // tick until a control edit or activation invalidates the targets.
+    bool advanceLevels (bool fromRest)
+    {
+        bool settled = true;
+        for (int i = 0; i < smoothCount; ++i)
+        {
+            Smoothed& s = smooth[i];
+            const float target = smoothTarget (i);
+            if (fromRest) // From silence the new levels apply at once.
+            {
+                s = { target, target, 0.0f };
+                continue;
+            }
+            s.start = s.next;
+            s.next = glideTo (s.start, target, smoothCoef, 1.0e-6f);
+            s.step = (s.next - s.start) * (1.0f / (float) tickFrames);
+            settled &= s.start == target;
+        }
+        if (compWorking)
+            glideComp (fromRest);
+        return settled && (! compWorking || (compDrySmooth.start == compDry && compLowSmooth.start == compLow));
+    }
+
     static float glideTo (float now, float target, float coef, float snap)
     {
         const float next = now + (target - now) * coef;
         return std::fabs (target - next) < snap ? target : next;
     }
 
-    float combDelayTarget() const
+#ifdef ECHELON_SP16
+    float delayAt = -1.0f, delayRatio = 1.0f;
+#endif
+    float combDelayTarget()
     {
         // Short Delay (Noise, Grain): 0.25 ms to 12 ms, exponential over Character.
+#ifdef ECHELON_SP16
+        // This runs even at rest. Share the ratio only while the modulated
+        // control is unchanged. The scale still follows each activation.
+        const float c = character();
+        if (delayAt != c)
+            delayAt = c, delayRatio = dsp::exp2 (c * 5.5849625f);
+        return 0.00025f * rate * delayRatio;
+#else
         return 0.00025f * rate * dsp::exp2 (character() * 5.5849625f);
+#endif
     }
     float character() const
     {
@@ -2025,6 +2295,7 @@ private:
     }
 
     // At each tick and each event: the pitches, the model's Character and the cutoffs, from where things are now.
+    ECHELON_AUDIO_SECTION (s01_apply)
     void applyControl()
     {
         controlDue = false;
@@ -2044,6 +2315,10 @@ private:
         const float pitchMod = tuneNow + bend + knob[ParamId::lfoToPitch] * lfoToPitchSemitones * lfo;
         const int m = (int) built;
         // Fold (Organ, Strings, Drone, Reed), FM depth (Metal), PWM depth (Chiptune) or short delay (Grain, Noise).
+#ifdef ECHELON_SP16
+        if (built == Model::organ)
+            retargetOrgan (snap);
+#endif
         const float c = character();
         foldGain = 1.0f + 6.0f * c;
         if (built == Model::organ || built == Model::strings || built == Model::drone)
@@ -2067,6 +2342,16 @@ private:
             float spread = spreadNow + knob[ParamId::lfoToSpread] * lfo + knob[ParamId::envToSpread] * env;
             spread = spread < 0.0f ? 0.0f : spread > 1.0f ? 1.0f : spread;
             const float rootHz = 440.0f * dsp::exp2 ((pitchNow + pitchMod - 69.0f) / 12.0f);
+#ifdef ECHELON_SP16
+            if (built == Model::organ && spread == 0.0f)
+            {
+                // At unison exp2 (octaves) is exactly one on every slot.
+                setSlotHz (0, rootHz);
+                for (int s = 1; s < slotCount; ++s)
+                    inc[s] = inc[0], topGain[s] = topGain[0];
+            }
+            else
+#endif
             if (spreadIsInterval (m))
             {
                 // One interval between neighbours, 0 to an octave over the knob: slot s sits s intervals over the root.
@@ -2074,6 +2359,10 @@ private:
                 for (int s = 0; s < slotCount; ++s)
                     setSlotHz (s, rootHz * dsp::exp2 ((float) s * step));
             }
+#if ECHELON_NEON32
+            else if (dsp::neon::roundsAsScalar())
+                harmonicPitches (spread, rootHz);
+#endif
             else
                 for (int s = 0; s < slotCount; ++s)
                 {
@@ -2103,6 +2392,10 @@ private:
             modInc = std::min (440.0f * dsp::exp2 ((lastNote + pitchMod - 69.0f) / 12.0f) * metalModRatio / rate, 0.45f);
             oscNorm = modelTrim[m] * chordNormNow;
         }
+#ifdef ECHELON_SP16
+        if (built == Model::organ && organTracking)
+            organSlopes();
+#endif
         settleTops (snap);
         // Filters: cutoffs in octaves over 20 Hz, with Key Track (no shift at C4), the envelope (F1), the LFO (F2) and
         // the mod wheel (F1, up to an octave).
@@ -2123,8 +2416,49 @@ private:
         f2.seed();
         springWidthNow = knob[ParamId::springWidth];
     }
+#if ECHELON_NEON32
+    ECHELON_AUDIO_SECTION (s13_harmonics)
+    ECHELON_APART void harmonicPitches (float spread, float rootHz)
+    {
+        static_assert (slotCount == 8);
+        // Each pitch follows the scalar polynomial in dsp::exp2. The
+        // harmonic spread stays between -0.025 and three octaves.
+        using namespace dsp::neon;
+        const bool narrow = spread <= spreadBeatEnd;
+        const float scale = narrow ? spread / spreadBeatEnd : (spread - spreadBeatEnd) / (1.0f - spreadBeatEnd);
+        for (int s = 0; s < slotCount; s += 4)
+        {
+            float beats[4];
+            for (int i = 0; i < 4; ++i)
+                beats[i] = ((float) (s + i) - 3.5f) / 3.5f * (spreadBeatCents / 1200.0f);
+            const float32x4_t beat = vld1q_f32 (beats);
+            const float32x4_t x = narrow ? vmulq_n_f32 (beat, scale)
+                                        : vmlaq_n_f32 (beat, vsubq_f32 (vld1q_f32 (ratioOctaves + s), beat), scale);
+            const int32x4_t whole = vsubq_s32 (vcvtq_s32_f32 (vaddq_f32 (x, dup (64.0f))), vdupq_n_s32 (64));
+            const float32x4_t f = vsubq_f32 (x, vcvtq_f32_s32 (whole));
+            float32x4_t m = mla (1.3333558e-3f, f, dup (1.5403530e-4f));
+            m = mla (9.6181291e-3f, f, m);
+            m = mla (5.5504109e-2f, f, m);
+            m = mla (0.24022650f, f, m);
+            m = mla (0.69314718f, f, m);
+            m = mla (1.0f, f, m);
+            const float32x4_t ratio = vreinterpretq_f32_s32 (vaddq_s32 (vreinterpretq_s32_f32 (m), vshlq_n_s32 (whole, 23)));
+            // Harmonic spread is used by Organ and Strings. Neither needs a second increment.
+            float hz[4];
+            vst1q_f32 (hz, vmulq_n_f32 (ratio, rootHz));
+            for (int i = 0; i < 4; ++i)
+            {
+                const float step = hz[i] / rate;
+                inc[s + i] = std::min (step, 0.45f);
+                topGain[s + i] = step <= topFadeLow ? 1.0f : step >= topFadeHigh ? 0.0f : (topFadeHigh - step) * topFadeScale;
+            }
+        }
+    }
+#endif
+
     // Onto silence, or on a Chord slot not yet sounding, the top fade's gain takes its place at once; then which slots
     // sit out until the next tick (out of line, so the tick's arithmetic does not move with it).
+    ECHELON_AUDIO_SECTION (s14_tops)
     __attribute__ ((noinline)) void settleTops (bool snap)
     {
         uint8_t quiet = 0;
@@ -2165,20 +2499,26 @@ private:
     __attribute__ ((always_inline)) inline void setSlotHz (int s, float hz)
     {
         const float f = hz / rate, i = std::min (f, 0.45f);
+        // Only Reed reads a second increment and corner weight. The
+        // oversampled folders compute their own step reciprocals.
         if (built == Model::reed)
+        {
             inc[s] = i * (1.0f / reedPairRatio), incB[s] = std::min (i * reedPairRatio, 0.45f);
-        else
-            inc[s] = i, incB[s] = i;
-        if (built == Model::strings || built == Model::chiptune)
-            invInc[s] = 1.0f / i;
-        else if (built == Model::drone || built == Model::reed)
             invInc[s] = 1.0f / inc[s], invIncB[s] = 1.0f / incB[s];
-        // The top fade and the corners' weight, by the unclamped increment.
+            cornerWeight[s] = f <= cornerLow ? 0.0f : f >= cornerHigh ? 1.0f : (f - cornerLow) * cornerScale;
+        }
+        else
+        {
+            inc[s] = i;
+            if (built == Model::chiptune)
+                invInc[s] = 1.0f / i;
+            else if (built == Model::noise)
+            {
+                noiseStepInc[s] = std::min ((float) noisePeriod * hz / rate, 32.0f);
+                noiseInvInc[s] = 1.0f / std::max (noiseStepInc[s], 1.0e-9f);
+            }
+        }
         topGain[s] = f <= topFadeLow ? 1.0f : f >= topFadeHigh ? 0.0f : (topFadeHigh - f) * topFadeScale;
-        cornerWeight[s] = f <= cornerLow ? 0.0f : f >= cornerHigh ? 1.0f : (f - cornerLow) * cornerScale;
-        noiseStepInc[s] = std::min ((float) noisePeriod * hz / rate, 32.0f);
-        if (built == Model::noise)
-            noiseInvInc[s] = 1.0f / std::max (noiseStepInc[s], 1.0e-9f);
     }
 
     void clearTank()
@@ -2235,6 +2575,7 @@ private:
     }
 
     // The oscillator mix of one segment (at most a tick) into `out`, before Osc Level.
+    ECHELON_AUDIO_SECTION (s10_osc)
     void renderOscillators (float* out, uint32_t n)
     {
         const bool chord = chordBuilt;
@@ -2262,6 +2603,7 @@ private:
         const bool twiceRate = twiceRateModel (built);
         float twice[2 * tickFrames];
 #if ECHELON_NEON32
+        const bool four = twiceRate && dsp::neon::roundsAsScalar();
         // out and twice cleared whole by NEON stores, not a memset through the PLT (out is renderSegment's osc,
         // tickFrames long); in asm, so GCC sees that only they are written.
         static_assert (sizeof (twice) == 8 * 16 && tickFrames * sizeof (float) == 4 * 16);
@@ -2315,9 +2657,9 @@ private:
             switch (built)
             {
 #if ECHELON_NEON32
-                case Model::organ: foldSlot<Model::organ> (s, twice, n, gs); break;
-                case Model::strings: foldSlot<Model::strings> (s, twice, n, gs); break;
-                case Model::drone: foldSlot<Model::drone> (s, twice, n, gs); break;
+                case Model::organ: foldSlot<Model::organ> (s, twice, n, gs, four); break;
+                case Model::strings: foldSlot<Model::strings> (s, twice, n, gs, four); break;
+                case Model::drone: foldSlot<Model::drone> (s, twice, n, gs, four); break;
 #else
                 case Model::organ: foldLoop<Model::organ> (s, twice, n, gs); break;
                 case Model::strings: foldLoop<Model::strings> (s, twice, n, gs); break;
@@ -2489,14 +2831,20 @@ private:
     // Where the FPSCR rounds as NEON does (the plug-in sets flush-to-zero for each block), the steps go four at a time,
     // and the corners. Chosen here, before either loop's prologue (it saves seventeen registers and opens 4 KiB).
     template <Model M>
-    __attribute__ ((noinline)) void foldSlot (int s, float* twice, uint32_t n, const float* gs)
+    ECHELON_NEON32_INLINE void foldSlot (int s, float* twice, uint32_t n, const float* gs, bool four)
     {
-        if (dsp::neon::roundsAsScalar())
+        if (four)
             foldLoop<M, true> (s, twice, n, gs);
         else
             foldLoop<M, false> (s, twice, n, gs);
     }
 #endif
+    struct Passed
+    {
+        float y;
+        int16_t j, which;
+    };
+
     template <Model M, bool Four = false>
 #if ECHELON_NEON32
     __attribute__ ((noinline))
@@ -2504,201 +2852,226 @@ private:
     void foldLoop (int s, float* twice, uint32_t n, const float* gs)
     {
         const float g = foldGain;
-        const bool folded = g > 1.0f;
+        // An event can divide a tick anywhere. The next segment continues at its own first step.
+        const float* ramp = nullptr;
+#ifdef ECHELON_SP16
+        if constexpr (M == Model::organ)
+            if (organMoving)
+                ramp = organRamp + 2 * (frameNow % tickFrames);
+#endif
+        const bool folded = g > 1.0f || ramp != nullptr;
         const float in = 0.5f * inc[s], idt = 1.0f / in;
         const int steps = (int) (2 * n);
         const int m = foldCornerCount;
+#ifdef ECHELON_SP16
+        const FoldCorner* list = foldCorners;
+#else
         const FoldCorner* list = foldCorners + m; // as listed, each at its place in [0, 1); list[m] lies past 1
+#endif
         // The corners passed, in order: after step j, y of a step before step j + 1 (which = -1: Strings' saw step).
         // A step moves the phase under half a turn (setSlotHz), so it passes each corner and the saw's step once at most.
-        struct Passed
-        {
-            float y;
-            int16_t j, which;
-        };
         Passed passed[(2 * tickFrames + 2) * (foldCornerMax + 1)];
         int count = 0;
-        // ci is the first corner past p, and stop the next corner's place or the turn's, whichever comes first. Out of
-        // line (Strings' was on the SP-16), p, ci and stop go through memory at every step.
-        auto move = [&] (float& p, int& ci, float& stop, int j) ECHELON_NEON32_INLINE {
-            const float q = p + in;
-            if (q < stop)
-            {
-                p = q;
-                return;
-            }
-            if (q < 1.0f)
-            {
-                for (; list[ci].at <= q; ++ci)
-                    passed[count++] = { (q - list[ci].at) * idt, (int16_t) j, (int16_t) ci };
-                p = q;
-            }
-            else
-            {
-                for (; ci < m; ++ci)
-                    passed[count++] = { (q - list[ci].at) * idt, (int16_t) j, (int16_t) ci };
-                p = q - 1.0f; // exact: q is in [1, 2)
-                if constexpr (M == Model::strings)
-                    passed[count++] = { p * idt, (int16_t) j, (int16_t) -1 };
-                for (ci = 0; list[ci].at <= p; ++ci)
-                    passed[count++] = { (p - list[ci].at) * idt, (int16_t) j, (int16_t) ci };
-            }
-            stop = std::min (list[ci].at, 1.0f);
-        };
-        float p = phase[s];
-        int ci = 0;
-        while (list[ci].at <= p)
-            ++ci;
-        float stop = std::min (list[ci].at, 1.0f);
         float wave[2 * tickFrames];
 #if ECHELON_NEON32
         float at[2 * tickFrames + 2]; // Four: the phase at each step, for waveFour
-        if constexpr (Four)
+#endif
+        int own;
+#ifdef ECHELON_SP16
+        if (M == Model::organ && organTracking)
         {
-            // move () at each step, in asm: GCC spilled the list and the count, and stored j and which apart. The same
-            // operations on the same values (VFP, as the scalar form), each corner passed stored as move () stores it,
-            // with j and which as one word. Two steps a turn of the loop: there are 2 n, and n is never 0
-            // (renderSegment's caller). Each step of the pair has its own copy of what follows a step that passes
-            // something, so it goes back to the step after it; there stop = min (list[ci].at, 1) is list[ci].at, as
-            // every corner before list[m] lies at 1 at most (some round to 1 exactly); stop = 1 when ci is m.
-            float* a = at;
-            Passed* to = passed + count;
-            const FoldCorner* c = list + ci;
-            uint32_t jw = (uint32_t) ci << 16, jt;
-            float t;
-            const float one = 1.0f;
-            const float* const after = at + 1;   // j = (a - after) / 4 once at[j] is stored
-            const FoldCorner* const last = list + m;
-#define ECHELON_STEP(PASS) \
-    "vstmia %[a]!, {%[p]}\n\t" \
-    "vadd.f32 %[p], %[p], %[in]\n\t" \
-    "vcmpe.f32 %[p], %[stop]\n\t" \
-    "vmrs APSR_nzcv, fpscr\n\t" \
-    "bpl " PASS "\n"
-#define ECHELON_STEPS_PASS(L, LOOP, RESUME) \
-    L ":\n\t" \
-    "sub %[jt], %[a], %[after]\n\t" \
-    "asr %[jt], %[jt], #2\n\t" \
-    "bfi %[jw], %[jt], #0, #16\n\t" \
-    "vcmpe.f32 %[p], %[one]\n\t" \
-    "vmrs APSR_nzcv, fpscr\n\t" \
-    "bpl 5f\n" \
-    LOOP ":\n\t" \
-    "vsub.f32 %[t], %[p], %[stop]\n\t" \
-    "vmul.f32 %[t], %[t], %[idt]\n\t" \
-    "vstmia %[to]!, {%[t]}\n\t" \
-    "str %[jw], [%[to]], #4\n\t" \
-    "add %[c], %[c], #16\n\t" \
-    "add %[jw], %[jw], #65536\n\t" \
-    "vldr %[stop], [%[c]]\n\t" \
-    "vcmpe.f32 %[stop], %[p]\n\t" \
-    "vmrs APSR_nzcv, fpscr\n\t" \
-    "bls " LOOP "b\n\t" \
-    "cmp %[c], %[last]\n\t" \
-    "bne " RESUME "\n\t" \
-    "vmov.f32 %[stop], %[one]\n\t" \
-    "b " RESUME "\n"
-#define ECHELON_STEPS_HEAD \
-    "1:\n\t" ECHELON_STEP ("3f") \
-    "11:\n\t" ECHELON_STEP ("13f") \
-    "2:\n\t" \
-    "cmp %[a], %[end]\n\t" \
-    "bne 1b\n\t" \
-    "b 9f\n" \
-    ECHELON_STEPS_PASS ("3", "4", "11b") \
-    ECHELON_STEPS_PASS ("13", "14", "2b") \
-    "8:\n\t" \
-    "cmp %[c], %[last]\n\t" \
-    "it eq\n\t" \
-    "vmoveq.f32 %[stop], %[one]\n\t" \
-    "tst %[jw], #1\n\t" \
-    "beq 11b\n\t" \
-    "b 2b\n" \
-    "5:\n\t" \
-    "cmp %[c], %[last]\n\t" \
-    "bhs 7f\n" \
-    "6:\n\t" \
-    "vldr %[t], [%[c]]\n\t" \
-    "vsub.f32 %[t], %[p], %[t]\n\t" \
-    "vmul.f32 %[t], %[t], %[idt]\n\t" \
-    "vstmia %[to]!, {%[t]}\n\t" \
-    "str %[jw], [%[to]], #4\n\t" \
-    "add %[c], %[c], #16\n\t" \
-    "add %[jw], %[jw], #65536\n\t" \
-    "cmp %[c], %[last]\n\t" \
-    "blo 6b\n" \
-    "7:\n\t" \
-    "vsub.f32 %[p], %[p], %[one]\n\t"
-#define ECHELON_STEPS_TAIL \
-    "mov %[c], %[list]\n\t" \
-    "bfc %[jw], #16, #16\n\t" \
-    "vldr %[stop], [%[c]]\n\t" \
-    "vcmpe.f32 %[stop], %[p]\n\t" \
-    "vmrs APSR_nzcv, fpscr\n\t" \
-    "bhi 8b\n" \
-    "10:\n\t" \
-    "vsub.f32 %[t], %[p], %[stop]\n\t" \
-    "vmul.f32 %[t], %[t], %[idt]\n\t" \
-    "vstmia %[to]!, {%[t]}\n\t" \
-    "str %[jw], [%[to]], #4\n\t" \
-    "add %[c], %[c], #16\n\t" \
-    "add %[jw], %[jw], #65536\n\t" \
-    "vldr %[stop], [%[c]]\n\t" \
-    "vcmpe.f32 %[stop], %[p]\n\t" \
-    "vmrs APSR_nzcv, fpscr\n\t" \
-    "bls 10b\n\t" \
-    "b 8b\n" \
-    "9:"
-#define ECHELON_STEPS_OPERANDS \
-    : [p] "+t"(p), [stop] "+t"(stop), [a] "+r"(a), [to] "+r"(to), [c] "+r"(c), [jw] "+r"(jw), [jt] "=&r"(jt), [t] "=&t"(t), \
-      "+m"(at), "+m"(passed) \
-    : [in] "t"(in), [idt] "t"(idt), [one] "t"(one), [end] "r"(at + steps), [after] "r"(after), [last] "r"(last), \
-      [list] "r"(list), "m"(*(const FoldCorner (*)[3 * foldCornerMax + 1]) foldCorners) \
-    : "cc"
-            // At the turn: Strings' saw step, after the corners of the turn and before those of the next
-            if constexpr (M == Model::strings)
-                asm (ECHELON_STEPS_HEAD
-                     "vmul.f32 %[t], %[p], %[idt]\n\t"
-                     "vstmia %[to]!, {%[t]}\n\t"
-                     "uxth %[jt], %[jw]\n\t"
-                     "movt %[jt], #65535\n\t"
-                     "str %[jt], [%[to]], #4\n\t" ECHELON_STEPS_TAIL ECHELON_STEPS_OPERANDS);
+#if ECHELON_NEON32
+            if constexpr (Four)
+                own = organSteps<true> (s, steps, ramp, at, passed, count);
             else
-                asm (ECHELON_STEPS_HEAD ECHELON_STEPS_TAIL ECHELON_STEPS_OPERANDS);
+#endif
+                own = organSteps<false> (s, steps, ramp, wave, passed, count);
+        }
+        else
+#endif
+        {
+            // ci is the first corner past p, and stop the next corner's place or the turn's, whichever comes first. Out of
+            // line (Strings' was on the SP-16), p, ci and stop go through memory at every step.
+            auto move = [&] (float& p, int& ci, float& stop, int j) ECHELON_NEON32_INLINE {
+                const float q = p + in;
+                if (q < stop)
+                {
+                    p = q;
+                    return;
+                }
+                if (q < 1.0f)
+                {
+                    for (; list[ci].at <= q; ++ci)
+                        passed[count++] = { (q - list[ci].at) * idt, (int16_t) j, (int16_t) ci };
+                    p = q;
+                }
+                else
+                {
+                    for (; ci < m; ++ci)
+                        passed[count++] = { (q - list[ci].at) * idt, (int16_t) j, (int16_t) ci };
+                    p = q - 1.0f; // exact: q is in [1, 2)
+                    if constexpr (M == Model::strings)
+                        passed[count++] = { p * idt, (int16_t) j, (int16_t) -1 };
+                    for (ci = 0; list[ci].at <= p; ++ci)
+                        passed[count++] = { (p - list[ci].at) * idt, (int16_t) j, (int16_t) ci };
+                }
+                stop = std::min (list[ci].at, 1.0f);
+            };
+            float p = phase[s];
+            int ci = 0;
+            while (list[ci].at <= p)
+                ++ci;
+            float stop = std::min (list[ci].at, 1.0f);
+#if ECHELON_NEON32
+            if constexpr (Four)
+            {
+                // move () at each step, in asm: GCC spilled the list and the count, and stored j and which apart. The same
+                // operations on the same values (VFP, as the scalar form), each corner passed stored as move () stores it,
+                // with j and which as one word. Two steps a turn of the loop: there are 2 n, and n is never 0
+                // (renderSegment's caller). Each step of the pair has its own copy of what follows a step that passes
+                // something, so it goes back to the step after it; there stop = min (list[ci].at, 1) is list[ci].at, as
+                // every corner before list[m] lies at 1 at most (some round to 1 exactly); stop = 1 when ci is m.
+                float* a = at;
+                Passed* to = passed + count;
+                const FoldCorner* c = list + ci;
+                uint32_t jw = (uint32_t) ci << 16, jt;
+                float t;
+                const float one = 1.0f;
+                const float* const after = at + 1;   // j = (a - after) / 4 once at[j] is stored
+                const FoldCorner* const last = list + m;
+#define ECHELON_STEP(PASS) \
+        "vstmia %[a]!, {%[p]}\n\t" \
+        "vadd.f32 %[p], %[p], %[in]\n\t" \
+        "vcmpe.f32 %[p], %[stop]\n\t" \
+        "vmrs APSR_nzcv, fpscr\n\t" \
+        "bpl " PASS "\n"
+#define ECHELON_STEPS_PASS(L, LOOP, RESUME) \
+        L ":\n\t" \
+        "sub %[jt], %[a], %[after]\n\t" \
+        "asr %[jt], %[jt], #2\n\t" \
+        "bfi %[jw], %[jt], #0, #16\n\t" \
+        "vcmpe.f32 %[p], %[one]\n\t" \
+        "vmrs APSR_nzcv, fpscr\n\t" \
+        "bpl 5f\n" \
+        LOOP ":\n\t" \
+        "vsub.f32 %[t], %[p], %[stop]\n\t" \
+        "vmul.f32 %[t], %[t], %[idt]\n\t" \
+        "vstmia %[to]!, {%[t]}\n\t" \
+        "str %[jw], [%[to]], #4\n\t" \
+        "add %[c], %[c], #16\n\t" \
+        "add %[jw], %[jw], #65536\n\t" \
+        "vldr %[stop], [%[c]]\n\t" \
+        "vcmpe.f32 %[stop], %[p]\n\t" \
+        "vmrs APSR_nzcv, fpscr\n\t" \
+        "bls " LOOP "b\n\t" \
+        "cmp %[c], %[last]\n\t" \
+        "bne " RESUME "\n\t" \
+        "vmov.f32 %[stop], %[one]\n\t" \
+        "b " RESUME "\n"
+#define ECHELON_STEPS_HEAD \
+        "1:\n\t" ECHELON_STEP ("3f") \
+        "11:\n\t" ECHELON_STEP ("13f") \
+        "2:\n\t" \
+        "cmp %[a], %[end]\n\t" \
+        "bne 1b\n\t" \
+        "b 9f\n" \
+        ECHELON_STEPS_PASS ("3", "4", "11b") \
+        ECHELON_STEPS_PASS ("13", "14", "2b") \
+        "8:\n\t" \
+        "cmp %[c], %[last]\n\t" \
+        "it eq\n\t" \
+        "vmoveq.f32 %[stop], %[one]\n\t" \
+        "tst %[jw], #1\n\t" \
+        "beq 11b\n\t" \
+        "b 2b\n" \
+        "5:\n\t" \
+        "cmp %[c], %[last]\n\t" \
+        "bhs 7f\n" \
+        "6:\n\t" \
+        "vldr %[t], [%[c]]\n\t" \
+        "vsub.f32 %[t], %[p], %[t]\n\t" \
+        "vmul.f32 %[t], %[t], %[idt]\n\t" \
+        "vstmia %[to]!, {%[t]}\n\t" \
+        "str %[jw], [%[to]], #4\n\t" \
+        "add %[c], %[c], #16\n\t" \
+        "add %[jw], %[jw], #65536\n\t" \
+        "cmp %[c], %[last]\n\t" \
+        "blo 6b\n" \
+        "7:\n\t" \
+        "vsub.f32 %[p], %[p], %[one]\n\t"
+#define ECHELON_STEPS_TAIL \
+        "mov %[c], %[list]\n\t" \
+        "bfc %[jw], #16, #16\n\t" \
+        "vldr %[stop], [%[c]]\n\t" \
+        "vcmpe.f32 %[stop], %[p]\n\t" \
+        "vmrs APSR_nzcv, fpscr\n\t" \
+        "bhi 8b\n" \
+        "10:\n\t" \
+        "vsub.f32 %[t], %[p], %[stop]\n\t" \
+        "vmul.f32 %[t], %[t], %[idt]\n\t" \
+        "vstmia %[to]!, {%[t]}\n\t" \
+        "str %[jw], [%[to]], #4\n\t" \
+        "add %[c], %[c], #16\n\t" \
+        "add %[jw], %[jw], #65536\n\t" \
+        "vldr %[stop], [%[c]]\n\t" \
+        "vcmpe.f32 %[stop], %[p]\n\t" \
+        "vmrs APSR_nzcv, fpscr\n\t" \
+        "bls 10b\n\t" \
+        "b 8b\n" \
+        "9:"
+                // The loop updates its registers before it has finished reading
+                // its inputs. Describe array accesses with a memory clobber so
+                // GCC need not keep three extra array addresses in registers.
+#define ECHELON_STEPS_OPERANDS \
+        : [p] "+&t"(p), [stop] "+&t"(stop), [a] "+&r"(a), [to] "+&r"(to), [c] "+&r"(c), [jw] "+&r"(jw), [jt] "=&r"(jt), [t] "=&t"(t) \
+        : [in] "t"(in), [idt] "t"(idt), [one] "t"(one), [end] "r"(at + steps), [after] "r"(after), [last] "r"(last), \
+          [list] "r"(list) \
+        : "cc", "memory"
+                // At the turn: Strings' saw step, after the corners of the turn and before those of the next
+                if constexpr (M == Model::strings)
+                    asm (ECHELON_STEPS_HEAD
+                         "vmul.f32 %[t], %[p], %[idt]\n\t"
+                         "vstmia %[to]!, {%[t]}\n\t"
+                         "uxth %[jt], %[jw]\n\t"
+                         "movt %[jt], #65535\n\t"
+                         "str %[jt], [%[to]], #4\n\t" ECHELON_STEPS_TAIL ECHELON_STEPS_OPERANDS);
+                else
+                    asm (ECHELON_STEPS_HEAD ECHELON_STEPS_TAIL ECHELON_STEPS_OPERANDS);
 #undef ECHELON_STEP
 #undef ECHELON_STEPS_PASS
 #undef ECHELON_STEPS_HEAD
 #undef ECHELON_STEPS_TAIL
 #undef ECHELON_STEPS_OPERANDS
-            count = (int) (to - passed), ci = (int) (c - list);
-        }
-        else
-#endif
-        for (int j = 0; j < steps; ++j)
-        {
-            float y;
-            if constexpr (M == Model::organ)
-            {
-                // A sine. At no fold the folder is the identity, and the sine has no corners.
-                const float raw = dsp::sinTurns (p);
-                y = folded ? dsp::foldTri (g * raw) : raw;
-            }
-            else if constexpr (M == Model::strings)
-            {
-                const float saw = 2.0f * p - 1.0f; // a saw; its step at each turn is smoothed with the corners
-                y = folded ? dsp::foldTri (g * saw) : saw;
+                count = (int) (to - passed), ci = (int) (c - list);
             }
             else
+#endif
+            for (int j = 0; j < steps; ++j)
             {
-                const float tri = p < 0.5f ? 4.0f * p - 1.0f : 3.0f - 4.0f * p; // a triangle; its corners are listed
-                y = folded ? dsp::foldTri (g * tri) : tri;
+                float y;
+                if constexpr (M == Model::organ)
+                {
+                    // A sine. At no fold the folder is the identity, and the sine has no corners.
+                    const float raw = dsp::sinTurns (p);
+                    y = folded ? dsp::foldTri ((ramp != nullptr ? ramp[j] : g) * raw) : raw;
+                }
+                else if constexpr (M == Model::strings)
+                {
+                    const float saw = 2.0f * p - 1.0f; // a saw; its step at each turn is smoothed with the corners
+                    y = folded ? dsp::foldTri (g * saw) : saw;
+                }
+                else
+                {
+                    const float tri = p < 0.5f ? 4.0f * p - 1.0f : 3.0f - 4.0f * p; // a triangle; its corners are listed
+                    y = folded ? dsp::foldTri (g * tri) : tri;
+                }
+                wave[j] = y;
+                move (p, ci, stop, j);
             }
-            wave[j] = y;
-            move (p, ci, stop, j);
+            phase[s] = p;
+            own = count;
+            move (p, ci, stop, steps), move (p, ci, stop, steps + 1); // the next segment's first two steps: here only on this one's last
         }
-        phase[s] = p;
-        const int own = count;
-        move (p, ci, stop, steps), move (p, ci, stop, steps + 1); // the next segment's first two steps: here only on this one's last
 
         // The residuals, step j at corr[j + 3]: from three steps before the segment (already heard, thrown away) to
         // five after it.
@@ -2775,16 +3148,17 @@ private:
             smoothAll (0, own);
             foldCarry[s][0] = corr[steps + 3], foldCarry[s][1] = corr[steps + 4], foldCarry[s][2] = corr[steps + 5];
             foldCarryAt[s] = frameNow + (int64_t) n;
-            smoothAll (own, count);
+            if constexpr (M == Model::organ)
+            {
+                if (own < count)
+                    smoothAhead (passed + own, passed + count, list, corr + 1, steps, in, e2, e3);
+            }
+            else
+                smoothAll (own, count);
             if constexpr (M == Model::organ)
             {
                 at[steps] = at[steps + 1] = 0.0f; // read by waveFour's last four when steps leaves two
-                const FourSums v = waveFour<M> (at, steps, g, folded, corr, gs);
-                int j = 0;
-                for (; j + 4 <= steps; j += 4)
-                    dsp::neon::addFour (twice + j, v.v + j);
-                if (j < steps)
-                    dsp::neon::addTwo (twice + j, v.v + j);
+                waveFour (at, steps, g, folded, ramp, corr, gs, twice);
             }
             else
             {
@@ -2891,34 +3265,42 @@ private:
     }
 
 #if ECHELON_NEON32
-    // Organ's last loop in foldLoop four steps at a time on NEON: each step's folded wave from its phase (at), plus its
-    // residual, times its Chord gain when gs is given, each lane the scalar form to the bit; foldLoop adds them into
-    // twice. Out of line and pure, as foldResiduals, so GCC sees it write nothing but its result. (Strings' and Drone's
-    // are in asm in foldLoop, added into twice as they go.)
-    struct FourSums
+    // Add Organ directly to the oversampled mix. The whole tick buffer is cleared even on
+    // short segments, so a final pair may use four lanes. Only the first 2*n steps are read.
+    ECHELON_AUDIO_SECTION (s15_wave)
+    ECHELON_APART static void waveFour (const float* at, int steps, float g, bool folded, const float* ramp,
+                                        const float* corr, const float* gs, float* twice)
     {
-        float v[2 * tickFrames + 2];
-    };
-    template <Model M>
-    __attribute__ ((noinline, pure)) static FourSums waveFour (const float* at, int steps, float g, bool folded, const float* corr, const float* gs)
-    {
-        static_assert (M == Model::organ);
-        FourSums out;
-        using dsp::neon::dup;
-        for (int j = 0; j < steps; j += 4)
-        {
-            float32x4_t y = dsp::neon::sinTurns (vld1q_f32 (at + j));
-            y = folded ? dsp::neon::foldTri (vmulq_n_f32 (y, g)) : y;
-            float32x4_t v = vaddq_f32 (y, vld1q_f32 (corr + j + 3));
-            if (gs != nullptr)
+        const auto mix = [&] (auto moving, auto scaled) __attribute__ ((always_inline)) {
+            for (int j = 0; j < steps; j += 4)
             {
-                const float32x2_t two = j + 2 < steps ? vld1_f32 (gs + (j >> 1)) : vld1_dup_f32 (gs + (j >> 1));
-                const float32x2x2_t each = vzip_f32 (two, two);
-                v = vmulq_f32 (v, vcombine_f32 (each.val[0], each.val[1]));
+                float32x4_t y = dsp::neon::sinTurns (vld1q_f32 (at + j));
+                if (moving || folded)
+                {
+                    const float32x4_t gain = moving ? vld1q_f32 (ramp + j) : vdupq_n_f32 (g);
+                    y = dsp::neon::foldTri (vmulq_f32 (y, gain));
+                }
+                float32x4_t v = vaddq_f32 (y, vld1q_f32 (corr + j + 3));
+                if constexpr (scaled)
+                {
+                    const float32x2_t two = j + 2 < steps ? vld1_f32 (gs + (j >> 1)) : vld1_dup_f32 (gs + (j >> 1));
+                    const float32x2x2_t each = vzip_f32 (two, two);
+                    v = vmulq_f32 (v, vcombine_f32 (each.val[0], each.val[1]));
+                }
+                vst1q_f32 (twice + j, vaddq_f32 (vld1q_f32 (twice + j), v));
             }
-            vst1q_f32 (out.v + j, v);
+        };
+        if (gs == nullptr)
+        {
+            if (ramp != nullptr)
+                mix (std::true_type {}, std::false_type {});
+            else
+                mix (std::false_type {}, std::false_type {});
         }
-        return out;
+        else if (ramp != nullptr)
+            mix (std::true_type {}, std::true_type {});
+        else
+            mix (std::false_type {}, std::true_type {});
     }
 
     // rampFour's kernel in two pieces: from y (q8) and d1 (q9), k1 = d1 in, u = 1 - y, the fifth and sixth residuals
@@ -3250,30 +3632,216 @@ private:
 #undef ECHELON_RAMP_SECOND
 #undef ECHELON_RAMP_TWO_THREE
 
-    // Organ's smooth () in foldLoop, four corners at a time on NEON (dsp::neon::foldResiduals), each lane to the bit as
-    // smooth () works it out; then each corner's residual is added in its order. It stops with one corner or none left
-    // and returns where, for foldLoop to finish. Out of line, and with no scalar kernel of its own: the translation unit
-    // is at GCC's inline growth limit, and more call sites of the kernels changed what it inlined for Strings. A lone
-    // corner is cheaper through smooth () than in a vector of its own.
-    template <typename P>
-    __attribute__ ((noinline)) static int smoothFour (const P* passed, int from, int to, const FoldCorner* list, float* corr, float in, float e2, float e3)
+    // Look ahead after saving the carry. A crossing at step n reaches the
+    // last two oversampled values and one at n + 1 reaches only the last.
+    // Keep the original order for overlapping corners.
+    ECHELON_AUDIO_SECTION (s03_ahead)
+    __attribute__ ((noinline)) static void smoothAhead (const Passed* p, const Passed* end, const FoldCorner* list, float* at1, int steps, float in, float e2, float e3)
+    {
+        do
+        {
+            const FoldCorner& c = list[p->which];
+            const float k1 = c.d1 * in, k2 = c.d2 * e2, k3 = c.d3 * e3;
+            float a[2], b[2], j[2];
+            dsp::blamp6Six<true> (p->y, a);
+            dsp::blamp6CurveSix<true> (p->y, b);
+            dsp::blamp6JerkSix<true> (p->y, j);
+            float* to = at1 + p->j;
+            to[0] += k1 * a[0] + (k2 * b[0] + k3 * j[0]);
+            if (p->j == steps)
+                to[1] += k1 * a[1] + (k2 * b[1] + k3 * j[1]);
+        } while (++p != end);
+    }
+
+    // Keep one copy of the inlined NEON correction loop. At -O3 GCC 11
+    // duplicates it for the last group. Leave a lone corner to smooth ().
+    ECHELON_AUDIO_SECTION (s08_smooth)
+    __attribute__ ((noinline, optimize ("O2"))) static int smoothFour (const Passed* passed, int from, int to, const FoldCorner* list, float* corr, float in, float e2, float e3)
     {
         int i = from;
         for (int c; to - i >= 2; i += c)
         {
             c = std::min (4, to - i);
-            dsp::neon::Corners four;
-            for (int l = 0; l < 4; ++l)
-            {
-                const P& e = passed[i + (l < c ? l : c - 1)]; // the last lanes repeat a corner, unused
-                const FoldCorner& fc = list[e.which];
-                four.y[l] = e.y, four.d1[l] = fc.d1, four.d2[l] = fc.d2, four.d3[l] = fc.d3;
-            }
-            const dsp::neon::Spans r = dsp::neon::foldResiduals (four, in, e2, e3);
-            for (int l = 0; l < c; ++l)
-                dsp::neon::addSpan (corr + passed[i + l].j + 1, r.a + 4 * l, r.b + 2 * l);
+            dsp::neon::foldResiduals (passed + i, c, list, in, e2, e3, corr + 1);
         }
         return i;
+    }
+#endif
+
+#ifdef ECHELON_SP16
+    // An edit between ticks changes only the unplayed part of the ramp. The old
+    // endpoint already includes the old target for that part. Replace its share,
+    // keeping the last rendered gain as the start of the remaining line.
+    ECHELON_AUDIO_SECTION (s07_retarget)
+    ECHELON_APART void retargetOrgan (bool snap)
+    {
+        const float target = knob[ParamId::character];
+        const bool manual = ! chordBuilt && spreadNow == 0.0f && knob[ParamId::spread] == 0.0f
+                            && knob[ParamId::lfoToSpread] == 0.0f && knob[ParamId::envToSpread] == 0.0f
+                            && knob[ParamId::lfoToCharacter] == 0.0f && knob[ParamId::envToCharacter] == 0.0f;
+        const int at = (int) (frameNow % tickFrames);
+        if (! snap && at && manual && organManual && target != organTarget)
+        {
+            const float start = organMoving ? organRamp[2 * at - 1] : foldGain;
+            const int left = tickFrames - at;
+            const float next = characterNow + organShare[left] * (target - organTarget);
+            characterNow = std::clamp (next, 0.0f, 1.0f);
+            // rampOrgan indexes from the tick's start, including for multiple edits within a tick.
+            organFrom = start - (1.0f + 6.0f * characterNow - start) * ((float) at / (float) left);
+            characterRampTicks = characterRampTop;
+        }
+        organTarget = target;
+        organManual = manual;
+    }
+
+    // The corners of g sin(2 pi t) move during a drag. At the ramp midpoint
+    // dt/dg = d2 / (4 pi^2 g d1). Keep the list ordered even near a sine
+    // peak, and each crossing slower than the slot. Include both lookahead steps.
+    ECHELON_APART void organSlopes()
+    {
+        const int m = foldCornerCount;
+        const FoldCorner* list = foldCorners;
+        const float k = (foldGain - organFrom) * (0.5f / tickFrames) / (39.478418f * foldCornersGain);
+        for (int i = 0; i < m; ++i)
+        {
+            const float before = i ? list[i - 1].at : 0.0f;
+            const float after = i + 1 < m ? list[i + 1].at : 1.0f;
+            const float gap = std::min (list[i].at - before, after - list[i].at);
+            const float limit = std::min (0.25f * inc[0], gap * (0.49f / (tickFrames + 3)));
+            organSpeed[i] = std::clamp (k * list[i].d2 / list[i].d1, -limit, limit);
+        }
+    }
+
+    // A single pass in phase order, including the next two steps for the
+    // current segment's last samples. Evaluate each line from its tick offset
+    // so looking ahead gives the same crossing as the next block.
+    template <bool Four, class P>
+    ECHELON_APART int organSteps (int s, int steps, const float* ramp, float* wave, P* passed, int& count)
+    {
+        const int m = foldCornerCount;
+        const FoldCorner* list = foldCorners;
+        const float in = 0.5f * inc[s];
+        float p = phase[s];
+        float t = (float) (2 * (int) (frameNow % tickFrames) + 1 - tickFrames);
+        int c = 0, own = 0;
+        // A refit can shift a corner by a few ulps across the boundary. Keep
+        // the next index, or that corner could be missed or counted twice.
+        if (organUntil[s] == frameNow && foldCarryAt[s] == frameNow && organCount[s] > 0)
+        {
+            c = organNext[s];
+            if (organCount[s] != m)
+            {
+                // In each half-turn the innermost pair appears or disappears
+                // around the sine peak. Preserve the count from the nearer
+                // zero crossing and test only newly added corners.
+                const int old = organCount[s] / 4, now = m / 4;
+                const int half = c < 2 * old ? 0 : 2;
+                const int at = c - half * old;
+                if (at > old)
+                    c = (half + 2) * now - std::min (2 * old - at, now);
+                else
+                {
+                    c = half * now + std::min (at, now);
+                    if (at == old)
+                        while (c < (half + 2) * now - old && list[c].at + organSpeed[c] * t <= p)
+                            ++c;
+                }
+            }
+        }
+        else
+            while (c < m && list[c].at + organSpeed[c] * t <= p)
+                ++c;
+        // Between crossings the same straight line applies. Keep its origin
+        // and speed in registers. The end of the turn is a stationary line.
+        float edge = c < m ? list[c].at : 1.0f;
+        float speed = c < m ? organSpeed[c] : 0.0f;
+        auto advance = [&] (int j) __attribute__ ((always_inline)) {
+            p += in;
+            t += 1.0f;
+            while (p >= edge + speed * t)
+            {
+                if (c == m)
+                    p -= 1.0f, c = 0;
+                else
+                {
+                    const float d = p - (edge + speed * t);
+                    const float y = std::min (1.0f, d / (in - speed));
+                    passed[count++] = { y, (int16_t) j, (int16_t) c };
+                    ++c;
+                }
+                edge = c < m ? list[c].at : 1.0f;
+                speed = c < m ? organSpeed[c] : 0.0f;
+            }
+        };
+        int j = 0;
+        if constexpr (Four)
+        {
+            // If the end is before the next corner, every earlier step is too:
+            // phase advances faster than the line, and the turn itself is a stop.
+            while (j + 4 <= steps)
+            {
+                const float a = p + in, b = a + in, d = b + in, end = d + in;
+                if (end < edge + speed * (t + 4.0f))
+                {
+                    // Store from the four scalar registers. GCC 11 otherwise packs
+                    // them into a vector via a temporary on the stack.
+                    volatile float* out = wave + j;
+                    out[0] = p, out[1] = a, out[2] = b, out[3] = d;
+                    p = end;
+                    t += 4.0f;
+                    j += 4;
+                }
+                else
+                {
+                    const int until = j + 4;
+                    do
+                    {
+                        wave[j] = p;
+                        advance (j++);
+                    } while (j < until);
+                }
+            }
+        }
+        for (; j < steps; ++j)
+        {
+            if constexpr (Four)
+                wave[j] = p;
+            else
+                wave[j] = dsp::foldTri (ramp[j] * dsp::sinTurns (p));
+            advance (j);
+        }
+        phase[s] = p;
+        own = count;
+        organUntil[s] = frameNow + steps / 2;
+        organNext[s] = c;
+        organCount[s] = m;
+        advance (steps);
+        advance (steps + 1);
+        return own;
+    }
+
+    // At twice the sample rate, glide from the last tick's fold gain to this one's.
+    // Each step is counted from the tick's start so events can split the ramp anywhere.
+    ECHELON_AUDIO_SECTION (s06_ramp)
+    ECHELON_APART void rampOrgan()
+    {
+        const float step = (foldGain - organFrom) * (0.5f / tickFrames);
+#if ECHELON_NEON32
+        if (dsp::neon::roundsAsScalar())
+        {
+            static_assert (2 * tickFrames % 4 == 0);
+            const float32x4_t from = vdupq_n_f32 (organFrom);
+            float32x4_t at = { 1.0f, 2.0f, 3.0f, 4.0f };
+            for (int i = 0; i < 2 * tickFrames; i += 4)
+            {
+                vst1q_f32 (organRamp + i, vmlaq_n_f32 (from, at, step));
+                at = vaddq_f32 (at, vdupq_n_f32 (4.0f));
+            }
+            return;
+        }
+#endif
+        for (int i = 0; i < 2 * tickFrames; ++i)
+            organRamp[i] = organFrom + step * (float) (i + 1);
     }
 #endif
 
@@ -3284,9 +3852,25 @@ private:
     // turns by 8 pi^2 c s(c) rising (the opposite falling) and its third by -4 pi^2 times the slope's. Strings' saw
     // g (2t - 1) crosses at (c / g + 1) / 2, at a slope of 2g. Drone's triangle crosses at (c / g + 1) / 4 rising and
     // one less that falling, at a slope of 4g; its own corners turn by 8g s(g) at 0 and -8g s(g) at a half turn.
+    ECHELON_AUDIO_SECTION (s05_corners)
     __attribute__ ((noinline)) void listFoldCorners()
     {
-        const float g = foldGain;
+        float g = foldGain;
+#ifdef ECHELON_SP16
+        if (built == Model::organ)
+        {
+            // Keep modulation alone on its original path and stop interpolating on a snap.
+            // Even on a cache hit, the previous tick may have ended a ramp.
+            organMoving = characterRampTicks == characterRampTop && organFrom != g;
+            if (organMoving)
+                rampOrgan();
+            // On the unspread stack every slot has the same increment. List the
+            // corners halfway through the tick, then follow them with organSlopes.
+            organTracking = organMoving && organManual;
+            if (organTracking)
+                g = std::clamp (0.5f * (organFrom + foldGain), 1.0f, 7.0f);
+        }
+#endif
         if (g == foldCornersGain && built == foldCornersModel)
             return;
         foldCornersGain = g, foldCornersModel = built;
@@ -3298,7 +3882,11 @@ private:
             odd += (float) odd < h ? 1 : 0;
         }
         auto slopeUnder = [] (int c) { return (c % 4 + 4) % 4 == 1 ? 1.0f : -1.0f; };
+#ifdef ECHELON_SP16
+        FoldCorner* list = foldCorners;
+#else
         FoldCorner list[foldCornerMax];
+#endif
         int m = 0;
         if (built == Model::organ)
         {
@@ -3338,6 +3926,9 @@ private:
             for (int c = 2 * odd - 1; c >= -(2 * odd - 1) && odd > 0; c -= 2)
                 list[m++] = { 1.0f - 0.25f * ((float) c / g + 1.0f), -8.0f * g * slopeUnder (c), 0.0f, 0.0f };
         }
+#ifdef ECHELON_SP16
+        list[m] = { 4.0f, 0.0f, 0.0f, 0.0f };
+#else
         for (int copy = 0; copy < 3; ++copy)
             for (int i = 0; i < m; ++i)
             {
@@ -3345,6 +3936,7 @@ private:
                 foldCorners[copy * m + i].at += (float) (copy - 1);
             }
         foldCorners[3 * m] = { 4.0f, 0.0f, 0.0f, 0.0f };
+#endif
         foldCornerCount = m;
     }
 
@@ -3542,12 +4134,15 @@ private:
         return thump + (transient - thump) * knob[ParamId::percTone];
     }
 
-    // A sample through F1 and F2 with Filter Style's knee, then Reso Comp's shelf on F2's low pass: renderSegment's
-    // filters while either works (k: the sample's place in the tick). Out of line, and calling only Svf::runAnalog
-    // (ECHELON_APART, dsp.h), so that at Digital with Reso Comp off the segment's loop compiles as in 0.4.7 and costs
-    // as much. A filter whose knee is 0 here (Digital, or 90 % Resonance and over, with Reso Comp on) runs as
-    // runAnalog: run's or runSaturating's filter, worked out with one divide (the same to rounding).
-    ECHELON_APART float styledFilters (float x, float k, bool comp)
+    // Filter Style and Reso Comp during transitions and for nonzero knees.
+    // On ARMv7 inline both filter stages into the mixer to keep
+    // intermediate samples in registers.
+#if ECHELON_NEON32
+    ECHELON_NEON32_INLINE
+#else
+    ECHELON_APART
+#endif
+    float styledFilters (float x, float k, bool comp)
     {
         float low, high;
         if (f1.sat > 0.0f)
@@ -3569,14 +4164,15 @@ private:
             f2.runAnalog<true> (into2, low, high);
         else
             f2.runAnalog<false> (into2, low, high);
-        if (comp) // Reso Comp
-        {
-            const float v = (low - compState) * compCoef;
-            const float under = v + compState;
-            compState = under + v;
-            low = (compDrySmooth.start + compDrySmooth.step * k) * low + (compLowSmooth.start + compLowSmooth.step * k) * under;
-        }
-        return low;
+        return comp ? compensate (low, k) : low;
+    }
+
+    ECHELON_NEON32_INLINE float compensate (float low, float k)
+    {
+        const float v = (low - compState) * compCoef;
+        const float under = v + compState;
+        compState = under + v;
+        return (compDrySmooth.start + compDrySmooth.step * k) * low + (compLowSmooth.start + compLowSmooth.step * k) * under;
     }
 
     void renderSegment (float* left, float* right, uint32_t n, uint32_t intoTick)
@@ -3599,14 +4195,47 @@ private:
             std::memset (osc, 0, sizeof (osc)), down.clear();
         else
             renderOscillators (osc, n);
+#ifdef ECHELON_SP16
+        // Neither the hold nor a mode change or wet fade can start mid-segment.
+        // A saturated filter with zero knee still needs the analog calculation
+        // when Reso Comp is active. Select that path even during level edits.
+        if (holdStage == Stage::idle && ! wetFading && ! f1Blending && f1.knee == 0.0f && f2.knee == 0.0f)
+        {
+            bool moving = false;
+            if (! levelsSettled && ! compWorking && ! returnLimits)
+                for (const Smoothed& s : smooth)
+                    moving |= s.step != 0.0f;
+            if (! moving && ! returnLimits && ! compWorking && f1.sat == 0.0f && f2.sat == 0.0f)
+                return mixSegment<Mix::steady> (left, right, n, intoTick, osc);
+            if (compWorking && f1.sat > 0.0f && f2.sat > 0.0f)
+                return mixSegment<Mix::driven> (left, right, n, intoTick, osc);
+        }
+        mixSegment<Mix::general> (left, right, n, intoTick, osc);
+    }
+
+    enum class Mix { general, steady, driven };
+
+    // The host outputs and the local oscillator buffer are separate from the engine.
+    template <Mix path>
+#if ECHELON_NEON32
+    __attribute__ ((hot))
+#endif
+    ECHELON_APART void mixSegment (float* left, float* right, uint32_t n, uint32_t intoTick, const float* osc) __restrict__
+    {
+        constexpr bool General = path == Mix::general;
+        constexpr bool Driven = path == Mix::driven;
+        constexpr bool Ramping = path != Mix::steady;
+#else
+        constexpr bool General = true, Driven = false, Ramping = true;
+#endif
         const Smoothed sOsc = smooth[smoothOsc], sPerc = smooth[smoothPerc], sDry = smooth[smoothDry], sWet = smooth[smoothWet],
                        sOut = smooth[smoothOut], sRet = smooth[smoothReturn], sDrive = smooth[smoothDrive], sPost = smooth[smoothDrivePost];
         const bool comp = compWorking;
         if (! comp)
             compState = 0.0f;
-        const bool styled = comp || f1.knee > 0.0f || f2.knee > 0.0f; // Filter Style or Reso Comp at work
+        const bool styled = General && (comp || f1.knee > 0.0f || f2.knee > 0.0f); // Filter Style or Reso Comp at work
         float peak = tickPeak;
-        const bool saturate1 = f1.sat > 0.0f, saturate2 = f2.sat > 0.0f;
+        const bool saturate1 = General && f1.sat > 0.0f, saturate2 = General && f2.sat > 0.0f;
         const bool envOpensVca = ! droneMode(); // in Drone the hold alone opens it for the oscillators (L3)
 #if ECHELON_NEON32
         // ARMv7: the spring's loop runs after the segment's samples (springLoop), from what goes into it here; the taps
@@ -3617,7 +4246,9 @@ private:
 #endif
         for (uint32_t i = 0; i < n; ++i)
         {
-            const float k = (float) (intoTick + i + 1);
+            // When every step is zero, multiplying by one gives the same
+            // signed zero and lets the compiler move all eight sums outside.
+            const float k = Ramping ? (float) (intoTick + i + 1) : 1.0f;
             const float oscLevel = sOsc.start + sOsc.step * k, percLevelKnob = sPerc.start + sPerc.step * k;
             const float dryGain = sDry.start + sDry.step * k, wetGain = sWet.start + sWet.step * k;
             const float out = sOut.start + sOut.step * k, returnGain = sRet.start + sRet.step * k;
@@ -3626,7 +4257,7 @@ private:
             // the VCA it follows its own envelope: a Perc hit from silence sounds full with the oscillators shut, and
             // over a ringing tail it neither lifts the tail nor cuts it.
             const float env = envNext();
-            const float held = holdNext();
+            const float held = General ? holdNext() : 0.0f;
             const float amp = envOpensVca && env > held ? env : held;
             const float pg = percNext();
             const float vca = amp > pg ? amp : pg;
@@ -3642,7 +4273,14 @@ private:
             const float drive = sDrive.start + sDrive.step * k, post = sPost.start + sPost.step * k;
             x = post * dsp::softClip (drive * x * (1.0f / mixHeadroom));
             float low;
-            if (__builtin_expect (styled, false)) // the filters of 0.4.7 by default
+            if constexpr (Driven)
+            {
+                float high;
+                f1.runAnalog<true, true> (x, low, high);
+                f2.runAnalog<true, true> (f1HighPass ? high : low, low, high);
+                low = compensate (low, k);
+            }
+            else if (__builtin_expect (styled, false)) // the filters of 0.4.7 by default
                 low = styledFilters (x, k, comp);
             else
             {
@@ -3652,7 +4290,7 @@ private:
                 else
                     f1.run (x, low, high);
                 float into2;
-                if (f1Blending) // F1's Mode crossing over
+                if (General && f1Blending) // F1's Mode crossing over
                 {
                     f1Blend += f1BlendStep;
                     if (f1Blend >= 1.0f || f1Blend <= 0.0f)
@@ -3677,13 +4315,13 @@ private:
             float tl, tr;
 #if ECHELON_NEON32
             into[i] = in;
-            tl = tank[(first + (int) i - tapLeft) & (tankSize - 1)];
-            tr = tank[(first + (int) i - tapRight) & (tankSize - 1)];
+            tl = tank[(first + (int) i - tapLeft) & tankMask];
+            tr = tank[(first + (int) i - tapRight) & tankMask];
 #else
             springTick (in, tl, tr);
 #endif
             float fade = 1.0f;
-            if (wetFading)
+            if (General && wetFading)
             {
                 fade = wetFade;
                 wetFade -= chokeStep;
@@ -3700,7 +4338,7 @@ private:
                 }
             }
             const float mono = 0.5f * (tl + tr), side = 0.5f * (tl - tr) * springWidthNow;
-            returnSample = wetFading ? 0.0f : returnLimits ? limitReturn (mono * returnGain) : mono * returnGain;
+            returnSample = General && wetFading ? 0.0f : (General || Driven) && returnLimits ? limitReturn (mono * returnGain) : mono * returnGain;
             const float wet = wetGain * fade;
             const float d = dry * dryGain;
             left[i] = limit ((d + (mono + side) * wet) * out);
@@ -3748,7 +4386,7 @@ private:
         const float d = (float) tankLength + tankModDepth * dsp::sinTurns (tankModPhase);
         const int whole = (int) d;
         const float frac = d - (float) whole;
-        const int a = (tankWrite - whole) & (tankSize - 1), b = (a - 1) & (tankSize - 1);
+        const int a = (tankWrite - whole) & tankMask, b = (a - 1) & tankMask;
         float fb = tank[a] + (tank[b] - tank[a]) * frac;
         tankLp += (fb - tankLp) * tankDamp;
         const float hp = tankLp - dcX + 0.995f * dcY;
@@ -3767,15 +4405,16 @@ private:
         }
         apAt = (apAt + 1) & 3;
         tank[tankWrite] = u;
-        tl = tank[(tankWrite - tapLeft) & (tankSize - 1)];
-        tr = tank[(tankWrite - tapRight) & (tankSize - 1)];
-        tankWrite = (tankWrite + 1) & (tankSize - 1);
+        tl = tank[(tankWrite - tapLeft) & tankMask];
+        tr = tank[(tankWrite - tapRight) & tankMask];
+        tankWrite = (tankWrite + 1) & tankMask;
     }
 #else
     // springTick over the segment's n samples after them, from what went into the spring (in) and from sample from
     // on (the ones before were cleared). Its taps, the loop's read and the modulation's sine for four samples at a time
     // where the FPSCR rounds as NEON does, lie at least a segment back at every rate prepare () allows (the nearest,
     // the left tap, is 170 samples at 8 kHz), so they read nothing this segment's loop is still to write.
+    ECHELON_AUDIO_SECTION (s12_spring)
     __attribute__ ((noinline)) void springLoop (float* in, uint32_t n, uint32_t from)
     {
         float phase[tickFrames + 3], wobble[tickFrames + 3];
@@ -3789,7 +4428,7 @@ private:
         }
         tankModPhase = ph;
         const int first = tankWrite;
-        tankWrite = (first + (int) n) & (tankSize - 1);
+        tankWrite = (first + (int) n) & tankMask;
         if (from >= n)
             return;
         if (dsp::neon::roundsAsScalar())
@@ -3804,7 +4443,7 @@ private:
             const float d = (float) tankLength + tankModDepth * wobble[t];
             const int whole = (int) d;
             const float frac = d - (float) whole;
-            const int a = (first + (int) t - whole) & (tankSize - 1), b = (a - 1) & (tankSize - 1);
+            const int a = (first + (int) t - whole) & tankMask, b = (a - 1) & tankMask;
             float fb = tank[a] + (tank[b] - tank[a]) * frac;
             lp += (fb - lp) * tankDamp;
             const float hp = lp - x1 + 0.995f * y1;
@@ -3827,8 +4466,13 @@ private:
             disperseFour (in, n, out);
         else
             disperseOne (in, n, out);
-        for (int t = 0; t < n; ++t)
-            tank[(first + t) & (tankSize - 1)] = out[t];
+        // A whole tick usually lands in one span. A control split, a clear
+        // during the tick or a wrap still takes the exact masked path.
+        if (n == tickFrames && first + tickFrames <= tankMask + 1)
+            std::memcpy (tank + first, out, tickFrames * sizeof (float));
+        else
+            for (int t = 0; t < n; ++t)
+                tank[(first + t) & tankMask] = out[t];
     }
     // Three samples a NEON vector (a fourth lane goes along unused; in and out have three floats past n for it): the
     // eleven stages' last three (inputs, then each stage's outputs) stay in q0 to q6 and q8 to q11, the samples go

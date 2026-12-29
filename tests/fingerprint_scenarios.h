@@ -411,6 +411,22 @@ std::vector<Scenario> scenarios()
             list.push_back (b);
         }
     }
+#ifdef ECHELON_SP16
+    // Zero Spread selects the moving Organ corners. Cross both extra pairs
+    // of folds between ticks, then reverse on an adjacent frame.
+    {
+        Scenario s;
+        s.name = "organ-unison-drag";
+        s.values = { { "Model", 0 }, { "Spread", 0 }, { "Character", 0 } };
+        s.events = { on (7, 60), param (739, 4, 1.0), param (3111, 4, 0.0), param (3112, 4, 0.85),
+                     param (3621, 4, 0.0), off (7200, 60) };
+        s.seconds = 0.20;
+        list.push_back (s);
+        s.name += "-block-37";
+        s.block = 37;
+        list.push_back (s);
+    }
+#endif
     return list;
 }
 } // namespace

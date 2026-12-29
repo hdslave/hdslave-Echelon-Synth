@@ -1,8 +1,10 @@
 # hdslave Echelon
 
-**Downloads** · [SP-16 0.4.10](https://github.com/hdslave/hdslave-Echelon-Synth/releases/download/sp16-v0.4.10/Echelon-0.4.10-SP-16.zip) · [MPC Sample 0.4.13](https://github.com/hdslave/hdslave-Echelon-Synth/releases/download/v0.4.13/hdslave-Echelon-MPC-Sample-v0.4.13.zip)
+**Downloads** · [SP-16 0.4.13](https://github.com/hdslave/hdslave-Echelon-Synth/releases/download/sp16-v0.4.13/Echelon-0.4.13-SP-16.zip) · [MPC Sample 0.4.13](https://github.com/hdslave/hdslave-Echelon-Synth/releases/download/v0.4.13/hdslave-Echelon-MPC-Sample-v0.4.13.zip)
 
-**Current release 0.4.10**. Wire Strike adds a sustained metallic FM hit.
+**SP-16 0.4.14 (unreleased)** smooths Character edits on Organ and stabilizes the attack of repeated
+notes in Mono at zero Spread. A fresh activation restarts the spring modulation with its delay line.
+The [Organ checks](#organ-on-the-sp-16) cover both regular and uneven touch updates.
 
 **0.4.13** glides Character, so dragging the SP-16's XY field no longer crackles in Grain and Noise or
 steps the other models; shows Spread and Character while you drag; keeps a tap on the control your finger went down
@@ -22,6 +24,8 @@ No preset or fingerprint scenario changed. It also has a picture for hdslaveOS's
 
 **0.4.11** tracks overlapping notes by their CLAP note IDs. Releasing one note leaves
 other held notes of the same pitch sounding.
+
+**0.4.10** adds Wire Strike, a sustained metallic FM hit.
 
 > **Work in progress: Phase 3's two pages are built.** 0.4.0 added the MPC Sample's page and the SP-16's to 0.3.0's
 > engine (all eight models, the eight-step sequencer, the four lineage changes); 0.4.1 gives the MPC page a way to
@@ -600,8 +604,8 @@ Dragging the SP-16's XY field crackled in Grain and Noise. Character followed th
 it is the Short Delay: the delay was read from a new place every 16 frames while it moved, about 3,000 jumps a second,
 and its feedback repeated each of them. The knob now glides as the levels do (10 ms), and while it moves the delay's
 time and mix go from sample to sample, until the delay has arrived (its own 30 ms glide; half a second at most). Metal's FM depth
-goes from sample to sample too: its steps were a step in the phase of every oscillator. Elsewhere (the folds,
-Chiptune's pulse width) the glide alone is enough.
+goes from sample to sample too: its steps were a step in the phase of every oscillator. In 0.4.13 the folds and
+Chiptune's pulse width follow the glide once per control tick.
 
 | Peak over 4 kHz, dB under the note's own | 0.4.11 | 0.4.13 | the knob still |
 |---|---|---|---|
@@ -621,6 +625,32 @@ moved. A move that comes with a note after silence is in place for the note, as 
 short delay then: it starts empty. It had kept the last note's sound and read it from another place, a click a delay
 after every note of a pattern while Character was dragged between them (Grain, Attack 0: 5.3 dB over the note's own peak
 over 4 kHz, −16.7 dB now, the note's own onset).
+
+### Organ on the SP-16
+
+On the SP-16 the Organ slots share one fold ramp at twice the sample rate during a Character drag.
+With Spread at zero in Mono and no modulation routed to Spread or Character, moving the knob between
+control ticks redirects the remainder of the ramp at the event frame. The 10 ms glide time stays the same.
+In that mode the anti-aliasing corrections follow the moving fold corners. Each slot remembers the next
+corner across a tick boundary so a crossing near the boundary is counted once.
+
+After silence, the unspread Mono Organ starts at its original phases. With Glide off it starts at the
+new key's pitch immediately. Silent frames left at the end of a tick used to shift the next attack,
+and the previous key could sound until the next tick. This restart clears the fold and downsampling
+history while the spring rings on. It skips overlapping voices and a held Drone.
+
+Moving only Spread and Character now reuses the envelope, filter and spring coefficients. A change to
+another control at the same frame still takes effect in either order. At zero effective Spread, the
+eight Mono Organ slots share one pitch calculation and keep their separate phases. The ARM waveform
+check compares the vector and scalar results at 65,536 phases, including the peaks at full fold gain.
+
+The Organ check in `make sp16-test` aligns two renders started at different offsets within a 16-frame tick.
+It measures the peak above 4 kHz in the difference relative to the note before the drag. At 44.1 and
+48 kHz the limits are −80 dB for a held C4 and −76 dB across repeated C4s with regular or uneven touch
+updates. Four bars cover 125 and 500 ms gates, 120 and 137 BPM and different host block sizes.
+With Character still, repeated C3, C4 and C5 notes must cancel exactly. A held Drone with C5 retriggers
+and five edits in eight frames must stay below −70 dB. These checks measure sensitivity to the control
+clock. Audibility still needs a listening test.
 
 ### Filter Style, Filter Drive and Reso Comp (0.4.8)
 
@@ -984,7 +1014,9 @@ devices, only while playing or for 4 seconds after an input: the pages above dra
 builds the ARMv7-A object (`build/Echelon-sp16.clap`, glibc 2.13 symbols) and runs the host tests on it under
 qemu-arm. From 0.4.5 it also builds the same plug-in without its NEON path (`-DECHELON_NO_NEON`, never shipped), from
 0.4.6 one with its NEON paths compiled but none taken (`-DECHELON_NEON_FALLBACK`, as where the FPSCR does not round as
-NEON does), and runs the fingerprint scenarios (161 from 0.4.13) on all of them under qemu-arm as a Cortex-A9: every hash must match.
+NEON does), and runs the fingerprint scenarios on all three builds under qemu-arm as a Cortex-A9. Every hash
+must match across the builds. The 163 SP-16 scenarios include the 161 from 0.4.13 and a zero-Spread Organ
+drag rendered in both 128-frame and 37-frame blocks. The two block sizes must also match each other.
 A NEON coefficient off (7/181 for 7/180), the NEON residuals added as 0, or each corner given its neighbour lane's
 residuals each moves 14 of them; the unchanged copy moves none. Each of thirteen builds broken in 0.4.6's paths moves
 at least five: a residual constant off, one of its sums added for subtracted, its stores swapped, Strings' and Drone's

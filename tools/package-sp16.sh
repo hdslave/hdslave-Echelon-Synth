@@ -14,7 +14,7 @@ fi
 repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 clap=${2:-$repo/build/Echelon-sp16.clap}
 out=${3:-$repo/build}
-version=$(sed -n 's/^#define ECHELON_VERSION "\(.*\)"$/\1/p' "$repo/src/params.h")
+version=$(sed -n 's/^#define ECHELON_SP16_VERSION "\(.*\)"$/\1/p' "$repo/src/params.h")
 if [ -z "$version" ] || [ ! -f "$clap" ] || ! LC_ALL=C grep -aqF "$version" "$clap"; then
     echo "$clap is not a build of Echelon $version (make sp16)" >&2
     exit 1

@@ -38,10 +38,10 @@ struct Event
 };
 
 // Plays a fresh engine at `rate` (Init, the values on top, settled) for `seconds`, events at exact frames; the left channel.
-std::vector<float> play (double rate, const std::vector<std::pair<uint32_t, float>>& values, std::vector<Event> events, double seconds)
+std::vector<float> play (double rate, const std::vector<std::pair<uint32_t, float>>& values, std::vector<Event> events, double seconds, uint32_t block = 128)
 {
     Engine e;
-    e.prepare (rate, 128);
+    e.prepare (rate, block);
     for (const auto& [id, v] : values)
         e.set (id, v);
     e.recalled();
@@ -54,7 +54,7 @@ std::vector<float> play (double rate, const std::vector<std::pair<uint32_t, floa
     {
         while (next < events.size() && (uint64_t) std::llround (events[next].at * rate) <= f)
             events[next++].act (e);
-        uint64_t end = std::min<uint64_t> (frames, f + 128);
+        uint64_t end = std::min<uint64_t> (frames, f + block);
         if (next < events.size())
             end = std::min (end, (uint64_t) std::llround (events[next].at * rate));
         e.render (left.data() + f, right.data() + f, (uint32_t) (end - f));
@@ -437,6 +437,597 @@ Zipper zipperDb (const Sweep& s)
     return { db[0], db[1] };
 }
 
+#ifdef ECHELON_SP16
+// Fast left-edge motion over four step-one notes, including the release between bars.
+// Compare the same performance at two offsets within a tick, then align its note attacks.
+// The stock spring stays on. A stationary knob is a control for retrigger phase.
+bool organRepeats (int rate, int gateMs, bool drag, int shift = tickFrames / 2, int bpm = 120, bool jitter = false, int key = 60)
+{
+    const int bar = (int) std::lround (rate * 240.0 / bpm);
+    auto take = [&] (int offset, uint32_t block) {
+        const double start = (double) offset / rate;
+        std::vector<Event> events;
+        for (int k = 0; k < 4; ++k)
+        {
+            const double at = start + (double) (k * bar) / rate;
+            events.push_back ({ at, [key] (Engine& e) { e.noteOn (key, 0.8f); } });
+            events.push_back ({ at + (double) std::llround (0.001 * rate * gateMs) / rate, [key] (Engine& e) { e.noteOff (key); } });
+        }
+        if (drag)
+            for (int i = 0; i < 500; ++i)
+            {
+                const float value = 1.0f - 0.1f * (float) std::abs (i % 20 - 10);
+                const int delta[] = { 0, 1, -2, 2, -1, 0, 0, 1, 2, -2, -1 };
+                const double t = jitter ? i / 60.0 + 0.001 * delta[i % 11] : 0.016 * i;
+                // Round the gesture once, before shifting. At 44.1 kHz a half-frame
+                // timestamp can round in opposite directions in the two takes.
+                const auto frame = std::llround ((0.125 + t) * rate);
+                events.push_back ({ start + (double) frame / rate, [value] (Engine& e) { e.set (ParamId::character, value); } });
+            }
+        return play (rate, { { ParamId::spread, 0.0f }, { ParamId::character, drag ? 0.0f : 0.8f } }, events, 8.25, block);
+    };
+    const char* motion = jitter ? "jitter" : drag ? "drag" : "still";
+    auto x = take (0, 64);
+    const auto y = take (shift, 37);
+    if (x != take (0, 37) || y != take (shift, 64))
+        return false;
+    float reference = 0.0f;
+    for (int i = 0; i < rate / 8; ++i)
+        reference = std::max (reference, std::fabs (x[i]));
+    if (! (reference > 0.0f) || ! std::isfinite (reference))
+        return false;
+    x.resize (x.size() - shift);
+    for (size_t i = 0; i < x.size(); ++i)
+        x[i] -= y[i + shift];
+    highPass (x, rate, 4000.0);
+    float peak = 0.0f;
+    for (int i = bar; i < 4 * bar; ++i)
+    {
+        if (! std::isfinite (x[i])) return false;
+        peak = std::max (peak, std::fabs (x[i]));
+    }
+    if (peak == 0.0f)
+    {
+        std::printf ("Organ retriggers %d Hz, key %d, gate %d ms, %d BPM, offset %d, %s, no residual above 4 kHz\n",
+                     rate, key, gateMs, bpm, shift, motion);
+        return true;
+    }
+    const double db = 20.0 * std::log10 (peak / reference);
+    std::printf ("Organ retriggers %d Hz, key %d, gate %d ms, %d BPM, offset %d, %s, worst above 4 kHz %.2f dB\n",
+                 rate, key, gateMs, bpm, shift, motion, db);
+    return drag && db < -76.0; // stationary repeats must cancel exactly
+}
+
+
+// Cross Character 1/3 repeatedly, where the fold gains or loses a pair of
+// corners on each half-turn. Include several edits within a single tick.
+bool organBursts (int rate)
+{
+    auto take = [rate] (int offset, uint32_t block) {
+        std::vector<Event> events;
+        auto time = [=] (int frame) { return (double) (frame + offset) / rate; };
+        for (int i = 0; i < 2 * rate; i += rate / 8)
+        {
+            events.push_back ({ time (i), [] (Engine& e) { e.noteOn (72, 0.8f); } });
+            events.push_back ({ time (i + rate / 16), [] (Engine& e) { e.noteOff (72); } });
+        }
+        for (int i = 0; i < 120; ++i)
+        {
+            const int f = 31 + (int) std::lround (i * (rate / 60.0)) + i * 11 % 17;
+            const float v = 1.0f - 0.1f * (float) std::abs (i % 20 - 10);
+            auto edit = [&] (int j, float value) {
+                events.push_back ({ time (f + j), [value] (Engine& e) { e.set (ParamId::character, value); } });
+            };
+            edit (0, v);
+            edit (1, 0.0f);
+            edit (3, 1.0f);
+            edit (5, 0.0f);
+            edit (8, 0.33f);
+        }
+        return play (rate, { { ParamId::spread, 0.0f }, { ParamId::character, 0.0f }, { ParamId::envMode, 2.0f } },
+                     events, time (2 * rate), block);
+    };
+    auto x = take (0, 64);
+    const auto y = take (7, 37);
+    if (x != take (0, 1) || y != take (7, 64))
+        return false;
+    float peak = 0.0f, error = 0.0f;
+    for (size_t i = 0; i < x.size(); ++i)
+    {
+        peak = std::max (peak, std::fabs (x[i]));
+        x[i] -= y[i + 7];
+    }
+    highPass (x, rate, 4000.0);
+    for (size_t i = 0; i < x.size(); ++i)
+    {
+        if (! std::isfinite (x[i]))
+            return false;
+        error = std::max (error, std::fabs (x[i]));
+    }
+    std::printf ("Organ repeated C5, bursts at %d Hz, worst above 4 kHz %.2f dB\n", rate, 20.0 * std::log10 ((error + 1e-30f) / (peak + 1e-30f)));
+    return peak > 0.0f && error < 0.00031623f * peak; // -70 dB
+}
+
+// A model switch can finish before the last event at a frame. Only decide
+// whether to skip glide when the note, model and glide edits are all in.
+bool organNoteOrder()
+{
+    auto take = [] (bool noteFirst, float glide, int offset) {
+        auto patch = sineVoice;
+        patch.emplace_back (ParamId::model, (float) Model::strings);
+        patch.emplace_back (ParamId::glide, 0.0f);
+        auto edits = [=] (Engine& e) {
+            if (noteFirst)
+                e.noteOn (72, 0.8f);
+            e.set (ParamId::model, (float) Model::organ);
+            if (! noteFirst)
+                e.noteOn (72, 0.8f);
+            e.set (ParamId::glide, glide);
+        };
+        auto audio = play (44100, patch, { { offset / 44100.0, edits } }, 0.04, 37);
+        return std::vector<float> (audio.begin() + offset, audio.begin() + offset + 512);
+    };
+    const auto immediate = take (false, 0.0f, 0);
+    const auto gliding = take (false, 0.5f, 7);
+    return immediate == take (true, 0.0f, 7) && gliding == take (true, 0.5f, 7) && immediate != gliding;
+}
+
+// Returning to Reed must not expose an old secondary phase when the Organ
+// note gathered a scattered stack after both edits arrived in one frame.
+bool organSwitchOrder()
+{
+    auto take = [] (bool spreadFirst) {
+        auto select = [=] (Engine& e) {
+            if (spreadFirst)
+                e.set (ParamId::spread, 0.0f);
+            e.set (ParamId::model, (float) Model::organ);
+            if (! spreadFirst)
+                e.set (ParamId::spread, 0.0f);
+            e.noteOn (60, 0.8f);
+        };
+        auto on = [] (Engine& e) { e.noteOn (60, 0.8f); };
+        auto off = [] (Engine& e) { e.noteOff (60); };
+        auto reed = [] (Engine& e) { e.set (ParamId::model, (float) Model::reed); };
+        return play (44100, { { ParamId::model, (float) Model::reed }, { ParamId::spread, 0.4f },
+                              { ParamId::decayRelease, 0.0f }, { ParamId::springMix, 0.0f } },
+                     { { 0.0, on }, { 0.08, off }, { 0.4, select }, { 0.48, off },
+                       { 0.8, reed }, { 0.8, on } }, 0.9, 64);
+    };
+    const auto first = take (true);
+    return first == take (false) && *std::max_element (first.end() - 4000, first.end()) > 0.0f;
+}
+
+// Re-activation starts the clock again. A cursor left by a different drag
+// at the same frame must not change which corner the first moving tick sees.
+bool organReactivation()
+{
+    Engine e;
+    float left[256], right[256], first[256];
+    auto start = [&] (float value) {
+        e.prepare (44100, 256);
+        e.set (ParamId::spread, 0.0f);
+        e.set (ParamId::character, value);
+        e.settle();
+        e.noteOn (60, 0.8f);
+    };
+    auto take = [&] (float* out) {
+        start (0.8f);
+        e.render (left, right, 256);
+        e.set (ParamId::character, 0.1f);
+        e.render (out, right, 256);
+    };
+    take (first);
+    start (0.7f);
+    e.render (left, right, 128);
+    e.set (ParamId::character, 1.0f);
+    e.render (left, right, 128);
+    take (left);
+    return std::equal (first, first + 256, left);
+}
+
+// The first feedback reaches the taps well after the first control ticks.
+// A second activation must restart the modulation as well as emptying the delay.
+bool springReactivation()
+{
+    Engine e;
+    auto take = [&] {
+        e.prepare (44100, 64);
+        e.set (ParamId::springMix, 1.0f);
+        e.set (ParamId::spread, 0.0f);
+        e.settle();
+        e.noteOn (60, 0.8f);
+        std::vector<float> out (2 * 8192);
+        for (int i = 0; i < 8192; i += 64)
+            e.render (out.data() + i, out.data() + 8192 + i, 64);
+        return out;
+    };
+    const auto first = take();
+    return *std::max_element (first.begin(), first.end()) > 0.0f && first == take();
+}
+
+// Reactivation must refresh rate-dependent values even when the controls
+// are unchanged. Also check the same patch applied after activation.
+bool organCoefficientReset()
+{
+    auto take = [] (bool reuse) {
+        Engine e;
+        auto configure = [&] {
+            e.set (ParamId::attack, 0.37f);
+            e.set (ParamId::decayRelease, 0.22f);
+            e.set (ParamId::percLevel, 0.51f);
+            e.set (ParamId::percDecay, 0.15f);
+            e.set (ParamId::mixerDrive, 0.43f);
+            e.set (ParamId::lfoSlew, 0.26f);
+            e.set (ParamId::lfoToCharacter, 0.48f);
+            e.set (ParamId::springTone, 0.83f);
+            e.set (ParamId::springDecay, 0.21f);
+            e.set (ParamId::glide, 0.11f);
+            e.set (ParamId::spread, 0.0f);
+            e.set (ParamId::character, 0.74f);
+            e.settle();
+        };
+        if (reuse)
+        {
+            e.prepare (96000, 256);
+            configure();
+        }
+        e.prepare (44100, 256);
+        configure();
+        std::vector<float> out (8192);
+        float right[256];
+        e.noteOn (60, 0.8f);
+        for (int i = 0; i < 8192; i += 256)
+        {
+            if (i == 1024)
+                e.noteOn (67, 0.7f);
+            e.render (out.data() + i, right, 256);
+        }
+        return out;
+    };
+    const auto reference = take (false);
+    return reference == take (true) && *std::max_element (reference.begin(), reference.end()) > 0.0f;
+}
+
+// A drive edit in the same frame as a pad move must take effect in either
+// order. The later XY-only move must also match a drive refresh.
+bool organMixedEdits()
+{
+    auto take = [] (bool xyFirst, bool refresh, float drive) {
+        auto edits = [=] (Engine& e) {
+            if (! xyFirst)
+                e.set (ParamId::mixerDrive, drive);
+            e.set (ParamId::spread, 0.16f);
+            e.set (ParamId::character, 0.7f);
+            if (xyFirst)
+                e.set (ParamId::mixerDrive, drive);
+        };
+        auto move = [=] (Engine& e) {
+            e.set (ParamId::spread, 0.0f);
+            e.set (ParamId::character, 1.0f);
+            if (refresh)
+            {
+                e.set (ParamId::mixerDrive, 0.0f);
+                e.set (ParamId::mixerDrive, drive);
+            }
+        };
+        return play (44100, sineVoice, { { 0.0, [] (Engine& e) { e.noteOn (60, 0.8f); } },
+                                         { 0.031, edits }, { 0.053, move } }, 0.12, 37);
+    };
+    const auto reference = take (true, true, 0.8f);
+    return reference != take (true, false, 0.0f) && reference == take (true, false, 0.8f) && reference == take (false, false, 0.8f);
+}
+
+// Exercise both the settled Hot path and its transitions. Re-sending a
+// control through another value at the same frame forces a refresh without
+// changing what the next sample should hear.
+bool organFeedbackEdits()
+{
+    using namespace ParamId;
+    auto take = [] (bool force, uint32_t block) {
+        const std::vector<std::pair<uint32_t, float>> patch {
+            { filterStyle, 2 }, { filterDrive, 1 }, { f1Resonance, 1 }, { f2Resonance, 1 },
+            { springReturn, 1 }, { springMix, 0.5f }, { resoComp, 1 }, { mixerDrive, 0.6f }
+        };
+        std::vector<Event> events { { 0.0, [] (Engine& e) { e.noteOn (60, 0.8f); } } };
+        for (int i = 0; i < 12; ++i)
+            events.push_back ({ 0.025 + 0.033 * i, [=] (Engine& e) {
+                auto set = [&] (uint32_t id, float value) {
+                    if (force)
+                        e.set (id, value == 0.0f ? 1.0f : 0.0f);
+                    e.set (id, value);
+                };
+                set (springMix, i == 1 ? 0.9f : 0.5f);
+                set (f1Resonance, i == 3 ? 0.86f : 1.0f);
+                set (filterDrive, i == 5 ? 0.2f : 1.0f);
+                set (springReturn, i == 7 ? 0.6f : 1.0f);
+                set (resoComp, i == 9 ? 0.0f : 1.0f);
+                e.set (f1Mode, i >= 6 && i <= 8 ? 1.0f : 0.0f);
+                e.set (character, (float) (i % 4) / 3.0f);
+            } });
+        return play (44100, patch, events, 0.6, block);
+    };
+    const auto reference = take (true, 64);
+    return reference == take (false, 64) && reference == take (false, 37) && *std::max_element (reference.begin(), reference.end()) > 0.0f;
+}
+
+// The two lookahead samples must retain the full kernel's first two
+// values, including exact corner hits and the end of a phase interval.
+bool organLookaheadMatches()
+{
+    auto same = [] (float y, void (*all) (float, float*), void (*ahead) (float, float*)) {
+        float full[6], first[2];
+        all (y, full);
+        ahead (y, first);
+        return full[0] == first[0] && full[1] == first[1];
+    };
+    for (int i = 0; i <= 4096; ++i)
+    {
+        const float y = (float) i / 4096.0f;
+        if (! same (y, dsp::blamp6Six<>, dsp::blamp6Six<true>) ||
+            ! same (y, dsp::blamp6CurveSix<>, dsp::blamp6CurveSix<true>) ||
+            ! same (y, dsp::blamp6JerkSix<>, dsp::blamp6JerkSix<true>))
+            return false;
+    }
+    return true;
+}
+
+// Character and both resonances at one frame, including a second
+// edit seven samples later. Exercise both sides of the saturation threshold
+// and the return from a compensated filter while a note is still ringing.
+bool organResonanceEdits()
+{
+    using namespace ParamId;
+    auto take = [] (uint32_t block, bool reverse, bool change) {
+        const std::vector<std::pair<uint32_t, float>> patch {
+            { filterStyle, 2 }, { filterDrive, 1 }, { f1Resonance, 1 }, { f2Resonance, 1 },
+            { resoComp, 1 }, { springReturn, 1 }, { springMix, 0.5f }, { spread, 1 }
+        };
+        std::vector<Event> edits { { 0.0, [] (Engine& e) { e.noteOn (72, 0.8f); } } };
+        for (int i = 0; i < 16; ++i)
+        {
+            const int frame = 1029 + 705 * i;
+            edits.push_back ({ frame / 44100.0, [=] (Engine& e) {
+                const float c = (float) (i % 5) * 0.25f;
+                if (reverse)
+                    e.set (character, c);
+                e.set (resoComp, i % 4 == 0 ? 0.0f : 1.0f);
+                if (change)
+                {
+                    e.set (f1Resonance, i % 2 ? 0.8f : 0.66f);
+                    e.set (f2Resonance, i % 2 ? 0.91f : 0.87f);
+                }
+                if (! reverse)
+                    e.set (character, c);
+            } });
+            edits.push_back ({ (frame + 7) / 44100.0, [] (Engine& e) {
+                e.set (f1Resonance, 1.0f);
+                e.set (f2Resonance, 1.0f);
+                e.set (character, 1.0f);
+            } });
+        }
+        return play (44100, patch, edits, 0.32, block);
+    };
+    const auto ref = take (64, false, true);
+    return ref == take (37, true, true) && ref == take (1, false, true) && ref != take (64, false, false);
+}
+
+// A second edit can reach the same compensation limit, leave it,
+// or change the amount without changing the limit. Compare with forcing
+// a fresh calculation on every edit, including when a glide is in flight.
+bool organSweepCompensation()
+{
+    using namespace ParamId;
+    auto take = [] (bool force, bool vary, uint32_t block) {
+        const std::vector<std::pair<uint32_t, float>> patch {
+            { filterStyle, 2 }, { filterDrive, 1 }, { resoComp, 1 }, { springReturn, 1 },
+            { springMix, 0.5f }, { spread, 1 }, { f1Resonance, 1 }, { f2Resonance, 1 }
+        };
+        std::vector<Event> edits { { 0.0, [] (Engine& e) { e.noteOn (72, 0.8f); } } };
+        for (int i = 0; i < 48; ++i)
+        {
+            const int frame = 1029 + 705 * (i / 2) + 15 * (i % 2);
+            edits.push_back ({ frame / 44100.0, [=] (Engine& e) {
+                constexpr float values[] = { 0.9f, 0.8f, 0.77f, 1.0f, 0.32f, 0.81f, 0.88f, 0.6f };
+                const float amount = vary ? (float) ((i / 3) % 5) * 0.25f : 1.0f;
+                if (force)
+                    e.set (resoComp, amount == 0.0f ? 1.0f : 0.0f);
+                e.set (resoComp, amount);
+                e.set (f1Resonance, values[i % 8]);
+                e.set (f2Resonance, values[(i + 3) % 8]);
+                e.set (character, (float) (i % 7) / 6.0f);
+                e.set (spread, (float) (i % 21) / 20.0f);
+            } });
+        }
+        return play (44100, patch, edits, 0.45, block);
+    };
+    const auto ref = take (true, true, 64);
+    return ref == take (false, true, 64) && ref == take (false, true, 37) && ref != take (false, false, 64);
+}
+
+// Sync can start at a negative beat or beyond the 32-bit cycle counter.
+// Stopping must preserve the old clock's phase before the new tempo applies.
+bool sweepClock()
+{
+    using namespace ParamId;
+    for (double cycles : { -2.25, -0.5, 0.0, 0.25, 123.5, 2147483648.75, 4294967295.5, 4294967296.25 })
+    {
+        Engine e;
+        e.prepare (44100, 64);
+        e.set (lfoSync, 1.0f);
+        e.set (lfoRate, 1.0f);
+        e.set (lfoShape, (float) LfoShape::smooth);
+        e.transport (true, cycles * lfoSyncBeats[lfoSyncCount - 1], 123.0, 64);
+        e.settle();
+        const double whole = std::floor (cycles);
+        const uint32_t c = (uint32_t) (int64_t) whole;
+        const float t = (float) (cycles - whole);
+        const float a = dsp::hashBipolar (c ^ 0x5eedu), b = dsp::hashBipolar ((c + 1) ^ 0x5eedu);
+        const float expected = a + (b - a) * (t * t * (3.0f - 2.0f * t));
+        if (e.lfoValue() != expected)
+            return false;
+        e.transport (false, 0.0, 137.0, 64);
+        e.settle();
+        if (e.lfoValue() != expected)
+            return false;
+    }
+    return true;
+}
+
+// Run past two wraps of even the longest spring buffer. Reactivate the same
+// engine at a lower rate with a write cursor outside the next, shorter ring.
+bool springWraps()
+{
+    using namespace ParamId;
+    auto take = [] (uint32_t block) {
+        Engine e;
+        constexpr uint32_t frames = 16384 + 6047;
+        std::vector<float> stereo;
+        for (int rate : { 192000, 44100, 96000, 48000, 8000 })
+        {
+            e.prepare (rate, block);
+            e.set (filterStyle, 2);
+            e.set (filterDrive, 1);
+            e.set (springReturn, 1);
+            e.set (springMix, 1);
+            e.set (f1Resonance, 1);
+            e.set (f2Resonance, 1);
+            e.recalled();
+            e.settle();
+            e.noteOn (60, 0.8f);
+            const auto start = stereo.size();
+            stereo.resize (start + 2 * frames);
+            float* left = stereo.data() + start;
+            for (uint32_t i = 0; i < frames; i += block)
+                e.render (left + i, left + frames + i, std::min (block, frames - i));
+            for (uint32_t i = 0; i < 2 * frames; ++i)
+                if (! std::isfinite (left[i]))
+                    return std::vector<float> {};
+            if (*std::max_element (left, left + frames) <= 0 || *std::max_element (left + frames, left + 2 * frames) <= 0)
+                return std::vector<float> {};
+        }
+        return stereo;
+    };
+    const auto reference = take (1);
+    return ! reference.empty() && reference == take (64) && reference == take (37);
+}
+
+#if ECHELON_NEON32
+// Include the sine peaks and the small overshoot at full fold gain.
+bool organWaveMatches()
+{
+    for (int i = 0; i < 65536; i += 4)
+    {
+        float phase[4], wave[4], folded[4];
+        for (int j = 0; j < 4; ++j)
+            phase[j] = (i + j) / 65536.0f;
+        const float32x4_t y = dsp::neon::sinTurns (vld1q_f32 (phase));
+        vst1q_f32 (wave, y);
+        vst1q_f32 (folded, dsp::neon::foldTri (vmulq_n_f32 (y, 7.0f)));
+        for (int j = 0; j < 4; ++j)
+        {
+            const float s = dsp::sinTurns (phase[j]);
+            if (wave[j] != s || folded[j] != dsp::foldTri (7.0f * s))
+                return false;
+        }
+    }
+    return true;
+}
+#endif
+
+// Play the same fast Character drag twice, half a control tick apart, then line the notes up.
+// The fold's own harmonics cancel. What remains above 4 kHz measures sensitivity to the tick grid.
+int organDrag()
+{
+#if ECHELON_NEON32
+    uint32_t fpscr;
+    asm volatile ("vmrs %0, fpscr" : "=r"(fpscr));
+    asm volatile ("vmsr fpscr, %0" : : "r"(fpscr | (1u << 24))); // flush denormals as the plug-in does
+#endif
+    constexpr int shift = tickFrames / 2;
+    bool ok = organReactivation();
+    std::printf ("Organ reactivation %s\n", ok ? "matches" : "differs");
+    const bool order = organNoteOrder();
+    std::printf ("Organ note and glide order %s\n", order ? "matches" : "differs");
+    ok &= order;
+    const bool switched = organSwitchOrder();
+    std::printf ("Organ switch and spread order %s\n", switched ? "matches" : "differs");
+    ok &= switched;
+    const bool reset = organCoefficientReset();
+    std::printf ("Organ coefficient reset %s\n", reset ? "matches" : "differs");
+    ok &= reset;
+    const bool mixed = organMixedEdits();
+    std::printf ("Organ mixed edits %s\n", mixed ? "match" : "differ");
+    ok &= mixed;
+    const bool feedback = organFeedbackEdits();
+    std::printf ("Organ feedback edits %s\n", feedback ? "match" : "differ");
+    ok &= feedback;
+    const bool linked = organResonanceEdits();
+    std::printf ("Organ resonance edits %s\n", linked ? "match" : "differ");
+    ok &= linked;
+    const bool ahead = organLookaheadMatches();
+    std::printf ("Organ resonance lookahead %s\n", ahead ? "matches" : "differs");
+    ok &= ahead;
+    const bool sweep = organSweepCompensation();
+    std::printf ("Organ sweep compensation %s\n", sweep ? "matches" : "differs");
+    ok &= sweep;
+    const bool clock = sweepClock();
+    std::printf ("Organ sweep clock %s\n", clock ? "matches" : "differs");
+    ok &= clock;
+    const bool wet = springReactivation();
+    std::printf ("Spring reactivation %s\n", wet ? "matches" : "differs");
+    ok &= wet;
+    const bool wrap = springWraps();
+    std::printf ("Spring wraps %s\n", wrap ? "match" : "differ");
+    ok &= wrap;
+#if ECHELON_NEON32
+    const bool wave = organWaveMatches();
+    std::printf ("Organ NEON wave %s scalar\n", wave ? "matches" : "differs from");
+    ok &= wave;
+#endif
+    for (int rate : { 44100, 48000 })
+    {
+        const int start = rate / (2 * tickFrames) * tickFrames;
+        const int stride = (int) std::lround (0.016 * rate / tickFrames) * tickFrames;
+        auto drag = [&] (int offset, uint32_t block) {
+            std::vector<Event> events = { { (double) offset / rate, [] (Engine& e) { e.noteOn (60, 0.8f); } } };
+            for (int k = 0; k < 40; ++k)
+            {
+                const float at = (float) (k % 20) / 10.0f, v = at <= 1.0f ? at : 2.0f - at;
+                events.push_back ({ (double) (start + stride * k + offset) / rate,
+                                    [v] (Engine& e) { e.set (ParamId::character, v); } });
+            }
+            return play (rate, sineVoice, events, 1.3, block);
+        };
+        auto x = drag (0, 64);
+        const auto late = drag (shift, 64);
+        const bool split = x == drag (0, 37) && late == drag (shift, 1);
+        float note = 0.0f, hf = 0.0f;
+        for (int i = rate / 5; i < start; ++i)
+            note = std::max (note, std::fabs (x[i]));
+        x.resize (x.size() - shift);
+        for (size_t i = 0; i < x.size(); ++i)
+            x[i] -= late[i + shift];
+        highPass (x, rate, 4000.0);
+        for (int i = start; i < start + 41 * stride; ++i)
+            hf = std::max (hf, std::fabs (x[i]));
+        const double db = 20.0 * std::log10 ((hf + 1e-30f) / (note + 1e-30f));
+        std::printf ("Organ drag at %d Hz, tick residual above 4 kHz %.2f dB, split blocks %s\n", rate, db, split ? "match" : "differ");
+        ok &= note > 0.0f && std::isfinite (note) && db < -80.0 && split;
+        ok &= organRepeats (rate, 125, false);
+        ok &= organRepeats (rate, 125, false, 1, 120, false, 48);
+        ok &= organRepeats (rate, 125, false, 15, 120, false, 72);
+        ok &= organRepeats (rate, 125, true);
+        ok &= organRepeats (rate, 500, true);
+        // Crossings right on a tick boundary and touch updates off the regular grid.
+        ok &= organRepeats (rate, 500, true, 13, 137);
+        ok &= organRepeats (rate, 500, true, 4, 137, true);
+        ok &= organRepeats (rate, 500, true, 1, 120, true);
+        ok &= organBursts (rate);
+    }
+    return ok ? 0 : 1;
+}
+#endif
+
 void zipperTable()
 {
     std::printf ("ZIPPER (a knob stepped as a MIDI CC sweep, 1/127 every 5 ms over 0.5-1.1 s: peak over 4 kHz, dB under the note's peak)\n");
@@ -592,6 +1183,10 @@ int check()
 int main (int argc, char** argv)
 {
     const std::string only = argc > 1 ? argv[1] : "";
+#ifdef ECHELON_SP16
+    if (only == "organ")
+        return organDrag();
+#endif
     if (only == "check")
         return check();
     if (only.empty() || only == "alias")

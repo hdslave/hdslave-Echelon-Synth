@@ -2,7 +2,7 @@
 
 Echelon is an eight-oscillator synthesizer: one model played as a stack (Mono) or as up to eight notes (Chord), a
 percussion voice, two filters, a spring reverb that can feed back, and an eight-step sequence of its own. This guide is
-for **0.4.13** on a PLUGIN track.
+for **0.4.14** on a PLUGIN track.
 
 ## Install
 

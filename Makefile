@@ -166,10 +166,15 @@ $(OUT)/sp16/Echelon-fallback.clap: $(SOURCES) $(HEADERS) src/exports.map Makefil
 
 $(OUT)/sp16/fingerprint: tests/fingerprint.cpp tests/fingerprint_scenarios.h tests/harness.h Makefile
 	@mkdir -p $(OUT)/sp16
-	$(SP16_CXX) -std=c++17 -O2 $(WARN) -Wno-psabi $(HOST_INCLUDES) tests/fingerprint.cpp -static-libstdc++ -static-libgcc -ldl -o $@
+	$(SP16_CXX) -std=c++17 -DECHELON_SP16 -O2 $(WARN) -Wno-psabi $(HOST_INCLUDES) tests/fingerprint.cpp -static-libstdc++ -static-libgcc -ldl -o $@
 
-sp16-test: $(OUT)/Echelon-sp16.clap $(OUT)/sp16/Echelon-loadhook.clap $(OUT)/sp16/host $(OUT)/sp16/Echelon-noneon.clap \
+$(OUT)/sp16/quality: tests/quality.cpp $(HEADERS) Makefile
+	@mkdir -p $(@D)
+	$(SP16_CXX) $(SP16_CXXFLAGS) tests/quality.cpp -static-libstdc++ -static-libgcc -o $@
+
+sp16-test: $(OUT)/sp16/quality $(OUT)/Echelon-sp16.clap $(OUT)/sp16/Echelon-loadhook.clap $(OUT)/sp16/host $(OUT)/sp16/Echelon-noneon.clap \
            $(OUT)/sp16/Echelon-fallback.clap $(OUT)/sp16/fingerprint
+	qemu-arm -cpu cortex-a9 -L /opt/sp16/sysroot $(OUT)/sp16/quality organ
 	sp16-check-glibc $(OUT)/Echelon-sp16.clap
 	@if strings -a $(OUT)/Echelon-sp16.clap | grep -E 'melodee|sample\.screen|pad_layout'; then \
 	    echo "sp16-test: the SP-16 build carries the MPC edition's page or pad map"; exit 1; fi
@@ -180,6 +185,7 @@ sp16-test: $(OUT)/Echelon-sp16.clap $(OUT)/sp16/Echelon-loadhook.clap $(OUT)/sp1
 	qemu-arm -cpu cortex-a9 -L /opt/sp16/sysroot $(OUT)/sp16/fingerprint $(OUT)/sp16/Echelon-noneon.clap > $(OUT)/sp16/fingerprint-scalar.txt
 	qemu-arm -cpu cortex-a9 -L /opt/sp16/sysroot $(OUT)/sp16/fingerprint $(OUT)/sp16/Echelon-fallback.clap > $(OUT)/sp16/fingerprint-fallback.txt
 	@ran=$$(grep -Ec '^[a-z0-9-]+ [0-9a-f]{16}$$' $(OUT)/sp16/fingerprint-neon.txt); want=$$(grep -c '' tests/fingerprint.txt); \
+	    want=$$((want + 2)); \
 	    if [ "$$ran" -ne "$$want" ]; then echo "sp16-test: $$ran of $$want fingerprint scenarios ran"; exit 1; fi; \
 	    if ! cmp -s $(OUT)/sp16/fingerprint-neon.txt $(OUT)/sp16/fingerprint-scalar.txt; then \
 	        echo "sp16-test: the NEON path does not give the scalar path's bits:"; \
