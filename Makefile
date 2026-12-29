@@ -137,9 +137,31 @@ SP16_CXXFLAGS := -std=c++17 -DECHELON_SP16 $(SP16_OPT) $(WARN) -Wno-psabi -fno-e
 
 sp16: $(OUT)/Echelon-sp16.clap
 
-$(OUT)/Echelon-sp16.clap: $(SOURCES) $(HEADERS) src/exports.map Makefile
-	@mkdir -p $(OUT)
-	$(SP16_CXX) $(SP16_CXXFLAGS) $(SOURCES) $(LDFLAGS) -o $@
+# Place these methods around s16_glideCharacter after GCC has compiled the
+# engine. Section attributes here also change GCC 11's code for Drone. The
+# next block moves by 8 KiB including alignment, so its cache sets stay
+# the same. Recheck sweeps, bursts and Drone together after engine or
+# toolchain changes.
+SP16_OBJCOPY ?= arm-linux-gnueabi-objcopy
+sp16_place = --rename-section .text._ZN7echelon6Engine$(2)=.text.sorted.echelon.$(1)
+
+$(OUT)/sp16/Echelon.o: $(SOURCES) $(HEADERS) Makefile
+	@mkdir -p $(@D)
+	$(SP16_CXX) $(SP16_CXXFLAGS) -c $(SOURCES) -o $@
+
+$(OUT)/sp16/Echelon-placed.o: $(OUT)/sp16/Echelon.o Makefile
+	$(SP16_OBJCOPY) \
+	    $(call sp16_place,s15a,17sequencerSwitchedEv) \
+	    $(call sp16_place,s15b,3setEjf) \
+	    $(call sp16_place,s15c,12gatherUnisonEv) \
+	    $(call sp16_place,s15d,9transportEbddj) \
+	    $(call sp16_place,s15e,6noteOnEifii) \
+	    $(call sp16_place,s15f,11allNotesOffEv) \
+	    $(call sp16_place,s17,11applySwitchEb) \
+	    $< $@
+
+$(OUT)/Echelon-sp16.clap: $(OUT)/sp16/Echelon-placed.o src/exports.map Makefile
+	$(SP16_CXX) $(SP16_OPT) $< $(LDFLAGS) -o $@
 
 $(OUT)/sp16/Echelon-loadhook.clap: $(SOURCES) $(HEADERS) src/exports.map Makefile
 	@mkdir -p $(OUT)/sp16
@@ -174,6 +196,8 @@ $(OUT)/sp16/quality: tests/quality.cpp $(HEADERS) Makefile
 
 sp16-test: $(OUT)/sp16/quality $(OUT)/Echelon-sp16.clap $(OUT)/sp16/Echelon-loadhook.clap $(OUT)/sp16/host $(OUT)/sp16/Echelon-noneon.clap \
            $(OUT)/sp16/Echelon-fallback.clap $(OUT)/sp16/fingerprint
+	@count=$$(arm-linux-gnueabi-objdump -h $(OUT)/sp16/Echelon-placed.o | grep -Ec '\.text\.sorted\.echelon\.(s15[a-f]|s17) '); \
+	    if [ "$$count" -ne 7 ]; then echo "sp16-test: placed $$count of 7 engine methods. Check the section names."; exit 1; fi
 	qemu-arm -cpu cortex-a9 -L /opt/sp16/sysroot $(OUT)/sp16/quality organ
 	sp16-check-glibc $(OUT)/Echelon-sp16.clap
 	@if strings -a $(OUT)/Echelon-sp16.clap | grep -E 'melodee|sample\.screen|pad_layout'; then \
