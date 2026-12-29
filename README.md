@@ -1,8 +1,8 @@
 # hdslave Echelon
 
-**Downloads** · [SP-16 0.4.13](https://github.com/hdslave/hdslave-Echelon-Synth/releases/download/sp16-v0.4.13/Echelon-0.4.13-SP-16.zip) · [MPC Sample 0.4.13](https://github.com/hdslave/hdslave-Echelon-Synth/releases/download/v0.4.13/hdslave-Echelon-MPC-Sample-v0.4.13.zip)
+**Downloads** · [SP-16 0.4.14](https://github.com/hdslave/hdslave-Echelon-Synth/releases/download/sp16-v0.4.14/Echelon-0.4.14-SP-16.zip) · [MPC Sample 0.4.13](https://github.com/hdslave/hdslave-Echelon-Synth/releases/download/v0.4.13/hdslave-Echelon-MPC-Sample-v0.4.13.zip)
 
-**SP-16 0.4.14 (unreleased)** smooths Character edits on Organ and stabilizes the attack of repeated
+**SP-16 0.4.14** smooths Character edits on Organ and stabilizes the attack of repeated
 notes in Mono at zero Spread. A fresh activation restarts the spring modulation with its delay line.
 The [Organ checks](#organ-on-the-sp-16) cover both regular and uneven touch updates.
 
